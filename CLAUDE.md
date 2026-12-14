@@ -1,6 +1,6 @@
 # inceptool-git-stats
 
-Binary crate: per-day git commit statistics (gix + polars).
+Library and binary crate: per-day git commit statistics (gix + polars).
 
 ## Code quality standards
 
@@ -101,9 +101,8 @@ submodule. Each submodule only re-imports via `use super::*;`.
 
 ## Crate-specific notes
 
-- This is a `[[bin]]` crate, not a `[lib]`. Public items that exist only for
-  testability (e.g. `format_time`, `date_in_range`) are `pub` rather than
-  `pub(crate)` to satisfy the `redundant_pub_crate` clippy lint.
+- The crate has a library (`src/lib.rs`) and a thin binary (`src/main.rs`).
+  Logic belongs in the library so that doc examples and tests reach it.
 - `std::process::exit` is denied by the `exit` clippy lint; use
   `main() -> std::process::ExitCode` instead.
 - `eprintln!` / `println!` are denied; write to `anstream::stdout()` /

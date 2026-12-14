@@ -82,7 +82,7 @@ pub struct CommitStat {
 /// let stats = collect_stats(&args).unwrap();
 ///
 /// for s in &stats {
-///     assert!(s.date >= "2024-01-01");
+///     assert!(s.date.as_str() >= "2024-01-01");
 /// }
 /// ```
 pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
@@ -166,18 +166,6 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
 ///
 /// Returns [`Error::Git`] wrapping either [`GitError::RevSpec`] or
 /// [`GitError::Head`].
-///
-/// # Examples
-///
-/// ```no_run
-/// use inceptool_git_stats::args::Args;
-/// use inceptool_git_stats::git::collect_stats;
-/// use clap::Parser;
-///
-/// // Using a branch name as the revision.
-/// let args = Args::try_parse_from(["inceptool-git-stats", "main"]).unwrap();
-/// let stats = collect_stats(&args).unwrap();
-/// ```
 fn resolve_tip(repo: &gix::Repository, args: &Args) -> Result<gix::ObjectId, Error> {
     Ok(match &args.revision {
         Some(rev) => repo
@@ -276,6 +264,7 @@ fn count_change_lines(
 /// assert_eq!(date, "1970-01-01");
 /// assert_eq!(hour, 23u8);
 /// ```
+#[must_use]
 pub fn format_time(unix_secs: i64) -> (String, u8) {
     let hour = (unix_secs.rem_euclid(SECS_PER_DAY) / SECS_PER_HOUR) as u8;
     let (y, m, d) = days_to_ymd((unix_secs / SECS_PER_DAY) as i32);
@@ -320,6 +309,7 @@ const fn days_to_ymd(z: i32) -> (i32, u32, u32) {
 /// assert!( date_in_range("2024-06-15", Some("2024-01-01"), Some("2024-12-31")));
 /// assert!(!date_in_range("2023-01-01", Some("2024-01-01"), Some("2024-12-31")));
 /// ```
+#[must_use]
 pub fn date_in_range(date: &str, since: Option<&str>, until: Option<&str>) -> bool {
     if let Some(s) = since
         && date < s
