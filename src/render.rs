@@ -15,11 +15,10 @@
 use std::io::Write;
 
 use anstyle::{AnsiColor, Color, RgbColor, Style};
-use polars::prelude::DataFrame;
 
 use crate::args::Flavour;
-use crate::error::{Error, StatsError};
-use crate::stats::{self, analysis};
+use crate::error::Error;
+use crate::stats::{self, DayRow, analysis};
 
 /// Bar chart width in characters for the hour distribution.
 const BAR_WIDTH: usize = 40;
@@ -31,34 +30,6 @@ const ANOMALY_SIGMA: f64 = 2.0;
 /// wrap past midnight.
 const fn in_window(hour: u32, start: u32) -> bool {
     (hour + 24 - start) % 24 < stats::PEAK_WINDOW
-}
-
-/// Column extractor macro
-///
-/// Extracts a typed column from a [`DataFrame`] into a `Vec<T>`. The four numeric
-/// variants share identical structure; this macro eliminates the repetition.
-///
-/// Usage:
-/// ```text
-///   get_col!(df, "name", UInt32, u32, u32)   → Result<Vec<u32>, Error>
-///   get_col!(df, "name", Int64,  i64, i64)   → Result<Vec<i64>, Error>
-///   get_col!(df, "name", Float64, f64, f64)  → Result<Vec<f64>, Error>
-/// ```
-macro_rules! get_col {
-    ($df:expr, $name:expr, $dtype:ident, $accessor:ident, $T:ty) => {{
-        let name: &str = $name;
-        $df.column(name)
-            .map_err(StatsError::Polars)?
-            .cast(&polars::prelude::DataType::$dtype)
-            .map_err(StatsError::Polars)?
-            .$accessor()
-            .map_err(StatsError::Polars)?
-            .iter()
-            .map(|v| {
-                v.ok_or_else(|| Error::Stats(StatsError::MissingColumn(name.to_owned()).into()))
-            })
-            .collect::<Result<Vec<$T>, Error>>()
-    }};
 }
 
 /// Drives all terminal output for a single run.
@@ -95,37 +66,36 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Render`] on any IO error, or [`Error::Stats`] on
-    /// column access failure.
+    /// Returns [`Error::Render`] on any IO error.
     ///
     /// # Examples
     ///
     /// ```
     /// use inceptool_git_stats::render::Renderer;
     /// use inceptool_git_stats::args::Flavour;
-    /// use inceptool_git_stats::stats::{build_frame, hour_distribution};
+    /// use inceptool_git_stats::stats::{daily_rows, hour_distribution};
     ///
-    /// let df   = build_frame(&[]).unwrap();
+    /// let rows = daily_rows(&[]).unwrap();
     /// let dist = hour_distribution(&[]);
     ///
     /// let mut buf = Vec::new();
-    /// Renderer::new(Flavour::Mocha).render(&mut buf, &df, &dist).unwrap();
+    /// Renderer::new(Flavour::Mocha).render(&mut buf, &rows, &dist).unwrap();
     /// ```
     pub fn render<W: Write>(
         &self,
         out: &mut W,
-        df: &DataFrame,
+        rows: &[DayRow],
         dist: &[(u32, u32)],
     ) -> Result<(), Error> {
-        if df.height() == 0 {
+        if rows.is_empty() {
             return self.render_no_data(out);
         }
 
         let peak = analysis::peak_hour_band(dist);
 
-        self.render_table(out, df)?;
+        self.render_table(out, rows)?;
         self.render_hour_chart(out, dist, peak)?;
-        self.render_analysis(out, df, peak)?;
+        self.render_analysis(out, rows, peak)?;
 
         Ok(())
     }
@@ -158,7 +128,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn render_table<W: Write>(&self, out: &mut W, df: &DataFrame) -> Result<(), Error> {
+    fn render_table<W: Write>(&self, out: &mut W, rows: &[DayRow]) -> Result<(), Error> {
         let header = self.style_header();
         let sep = self.style_separator();
         let pos = self.style_positive();
@@ -199,38 +169,25 @@ impl Renderer {
             "---------"
         )?;
 
-        let dates = get_str_col(df, "date")?;
-        let commits = get_col!(df, "commits", UInt32, u32, u32)?;
-        let ins = get_col!(df, "ins", UInt32, u32, u32)?;
-        let del = get_col!(df, "del", UInt32, u32, u32)?;
-        let total = get_col!(df, "total", Int64, i64, i64)?;
-        let files = get_col!(df, "files", UInt32, u32, u32)?;
-        let avg_lc = get_col!(df, "avg_lc", Float64, f64, f64)?;
-        let churn_pct = get_col!(df, "churn_pct", Float64, f64, f64)?;
-        let roll7 = get_col!(df, "roll7", Float64, f64, f64)?;
-        let cum_ins = get_col!(df, "cum_ins", Int64, i64, i64)?;
-        let cum_del = get_col!(df, "cum_del", Int64, i64, i64)?;
-        let cum_total = get_col!(df, "cum_total", Int64, i64, i64)?;
-
-        for i in 0..df.height() {
-            let tot = total[i];
-            let roll = roll7[i];
-            let cum_t = cum_total[i];
+        for row in rows {
+            let tot = row.total;
+            let roll = row.roll7;
+            let cum_t = row.cum_total;
 
             let ts = if tot >= 0 { pos } else { neg };
             let rs = if roll >= 0.0 { pos } else { neg };
             let cs = if cum_t >= 0 { pos } else { neg };
 
-            write!(out, "{dim}{:<12}{dim:#} ", dates[i])?;
-            write!(out, "{:>7} {:>8} {:>8} ", commits[i], ins[i], del[i])?;
+            write!(out, "{dim}{:<12}{dim:#} ", row.date)?;
+            write!(out, "{:>7} {:>8} {:>8} ", row.commits, row.ins, row.del)?;
             write!(out, "{ts}{tot:>+8}{ts:#} ")?;
             write!(
                 out,
                 "{:>6} {:>8} {:>6}% ",
-                files[i], avg_lc[i] as u32, churn_pct[i] as u32
+                row.files, row.avg_lc as u32, row.churn_pct as u32
             )?;
             write!(out, "{rs}{roll:>+8.0}{rs:#} ")?;
-            write!(out, "{:>10} {:>10} ", cum_ins[i], cum_del[i])?;
+            write!(out, "{:>10} {:>10} ", row.cum_ins, row.cum_del)?;
             write!(out, "{cs}{cum_t:>+10}{cs:#}")?;
 
             writeln!(out)?;
@@ -281,7 +238,7 @@ impl Renderer {
     fn render_analysis<W: Write>(
         &self,
         out: &mut W,
-        df: &DataFrame,
+        rows: &[DayRow],
         peak: Option<(u32, u32)>,
     ) -> Result<(), Error> {
         let header = self.style_header();
@@ -303,12 +260,12 @@ impl Renderer {
             )?;
         }
 
-        match analysis::anomalous_days(df, ANOMALY_SIGMA) {
-            Ok(a) if a.height() > 0 => {
+        match analysis::anomalous_days(rows, ANOMALY_SIGMA) {
+            Ok(a) if !a.is_empty() => {
                 writeln!(
                     out,
                     "  {dim}Anomalous days (>2σ):{dim:#} {neg}{}{neg:#}",
-                    a.height()
+                    a.len()
                 )?;
             }
             Ok(_) => writeln!(out, "  {dim}Anomalous days (>2σ):{dim:#} {pos}none{pos:#}")?,
@@ -321,13 +278,9 @@ impl Renderer {
             }
         }
 
-        match analysis::weekly_summary(df) {
-            Ok(w) if w.height() > 0 => {
-                writeln!(
-                    out,
-                    "  {dim}Active weeks:{dim:#} {pos}{}{pos:#}",
-                    w.height()
-                )?;
+        match analysis::weekly_summary(rows) {
+            Ok(w) if !w.is_empty() => {
+                writeln!(out, "  {dim}Active weeks:{dim:#} {pos}{}{pos:#}", w.len())?;
             }
             Ok(_) => {}
             Err(e) => {
@@ -451,23 +404,11 @@ fn rgb_to_nearest_ansi(r: u8, g: u8, b: u8) -> AnsiColor {
     }
 }
 
-// String column extractor (returns borrowed &str, no cast needed)
-
-fn get_str_col<'a>(df: &'a DataFrame, name: &str) -> Result<Vec<&'a str>, Error> {
-    df.column(name)
-        .map_err(StatsError::Polars)?
-        .str()
-        .map_err(StatsError::Polars)?
-        .iter()
-        .map(|v| v.ok_or_else(|| Error::Stats(StatsError::MissingColumn(name.to_owned()).into())))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Renderer, catppuccin_fg, in_window};
     use crate::args::Flavour;
-    use crate::stats::{build_frame, hour_distribution};
+    use crate::stats::{daily_rows, hour_distribution};
 
     use anstyle::{AnsiColor, Color, RgbColor};
     use rstest::rstest;
@@ -519,12 +460,12 @@ mod tests {
 
         #[rstest]
         fn empty_frame_renders_no_data() -> Result<(), &'static str> {
-            let df = build_frame([].as_slice()).map_err(|_| "build_frame")?;
+            let rows = daily_rows([].as_slice()).map_err(|_| "daily_rows")?;
             let dist = hour_distribution([].as_slice());
             let mut buf = Vec::new();
 
             Renderer::new(Flavour::Mocha)
-                .render(&mut buf, &df, &dist)
+                .render(&mut buf, &rows, &dist)
                 .map_err(|_| "render failed")?;
 
             assert!(String::from_utf8_lossy(&buf).contains("No commits found"));
