@@ -46,8 +46,10 @@ pub struct Args {
 
     /// Restrict diff line counts to files under this path or directory.
     ///
-    /// The filter is applied per file change: only changes whose location
-    /// starts with the given prefix are counted toward insertions/deletions.
+    /// The path is relative to the repository root and matches whole
+    /// components: `src` covers `src/main.rs` but not `src-old/main.rs`.
+    /// Absolute paths and `..` are rejected.
+    ///
     /// The commit still appears in the table if at least one change passes
     /// the filter.
     #[arg(long, value_name = "PATH")]
