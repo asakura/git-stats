@@ -276,9 +276,11 @@ fn empty_frame() -> Result<DataFrame, Error> {
 /// Each function accepts an aggregated [`DataFrame`] (as produced by
 /// [`build_frame`]) and returns a derived result.
 pub mod analysis {
+    use crate::error::{Error, StatsError};
+
     use polars::prelude::*;
 
-    use crate::error::{Error, StatsError};
+    use std::cmp::Reverse;
 
     /// Identify days where `total` deviates more than `sigma_threshold`
     /// standard deviations from the mean.
@@ -372,7 +374,9 @@ pub mod analysis {
     /// count).
     ///
     /// Returns `(start_hour, total_count)` for the 3-hour window with the
-    /// highest commit count, or `None` for an empty distribution.
+    /// highest commit count, or `None` for an empty distribution. The window
+    /// may wrap past midnight. Ties go to the window with more commits in its
+    /// first hour, then to the earliest start.
     ///
     /// # Examples
     ///
@@ -399,7 +403,7 @@ pub mod analysis {
                     .sum::<u32>();
                 (h, sum)
             })
-            .max_by_key(|&(_, s)| s)
+            .max_by_key(|&(h, sum)| (sum, slots[h as usize], Reverse(h)))
     }
 }
 
@@ -616,6 +620,15 @@ mod tests {
 
     mod peak_hour_band {
         use super::*;
+
+        #[rstest]
+        #[case::lone_commit(&[(0, 1)], (0, 1))]
+        #[case::busiest_start_hour_wins(&[(2, 1), (3, 2), (14, 2), (15, 1)], (14, 3))]
+        #[case::earliest_start_breaks_a_full_tie(&[(4, 1), (15, 1)], (4, 1))]
+        #[case::window_wraps_past_midnight(&[(23, 3), (0, 1), (1, 1)], (23, 5))]
+        fn picks_the_window(#[case] dist: &[(u32, u32)], #[case] expected: (u32, u32)) {
+            assert_eq!(peak_hour_band(dist), Some(expected));
+        }
 
         #[rstest]
         fn empty() {
