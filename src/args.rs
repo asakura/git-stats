@@ -51,8 +51,8 @@ pub struct Args {
     /// Absolute paths and `..` are rejected.  Commits that change nothing under
     /// the path are not counted.
     ///
-    /// The commit still appears in the table if at least one change passes
-    /// the filter.
+    /// As with `git log -- <path>`, a file moved into the path counts as added
+    /// and one moved out of it as deleted.
     #[arg(long, value_name = "PATH")]
     pub path: Option<PathBuf>,
 
