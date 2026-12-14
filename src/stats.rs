@@ -343,9 +343,14 @@ pub mod analysis {
             return Ok(df.clone());
         }
 
+        let format = StrptimeOptions {
+            format: Some("%Y-%m-%d".into()),
+            ..StrptimeOptions::default()
+        };
+
         df.clone()
             .lazy()
-            .with_column(col("date").cast(DataType::Date).dt().week().alias("week"))
+            .with_column(col("date").str().to_date(format).dt().week().alias("week"))
             .group_by([col("week")])
             .agg([
                 col("commits").sum(),
@@ -395,9 +400,12 @@ pub mod analysis {
 
 #[cfg(test)]
 mod tests {
-    use super::analysis::peak_hour_band;
+    use super::analysis::{peak_hour_band, weekly_summary};
     use super::{build_frame, hour_distribution};
-    use crate::git::CommitStat;
+    use crate::{
+        error::{Error, StatsError},
+        git::CommitStat,
+    };
 
     use polars::prelude::DataType;
     use rstest::rstest;
@@ -557,6 +565,33 @@ mod tests {
 
             assert_eq!(dist.len(), 1);
             assert_eq!(dist[0].0, 5);
+        }
+    }
+
+    mod weekly_summary {
+        use super::*;
+
+        #[rstest]
+        fn days_of_one_week_are_summed() -> Result<(), Error> {
+            // Monday and Sunday of one week, then the next Monday.
+            let df = build_frame(&[
+                make_stat("2024-01-15", 9, 1, 0, 1),
+                make_stat("2024-01-21", 9, 2, 0, 1),
+                make_stat("2024-01-22", 9, 4, 0, 1),
+            ])?;
+
+            let weeks = weekly_summary(&df)?;
+            let inserted: Vec<Option<u32>> = weeks
+                .column("ins")
+                .map_err(StatsError::Polars)?
+                .u32()
+                .map_err(StatsError::Polars)?
+                .iter()
+                .collect();
+
+            assert_eq!(inserted, [Some(3), Some(4)]);
+
+            Ok(())
         }
     }
 

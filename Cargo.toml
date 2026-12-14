@@ -35,6 +35,7 @@ polars = { version = "0.55", default-features = false, features = [
     "dtype-date",
     "lazy",
     "round_series",
+    "strings",
     "temporal",
 ] }
 thiserror = { version = "2.0", default-features = false }
