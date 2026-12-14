@@ -48,7 +48,8 @@ pub struct Args {
     ///
     /// The path is relative to the repository root and matches whole
     /// components: `src` covers `src/main.rs` but not `src-old/main.rs`.
-    /// Absolute paths and `..` are rejected.
+    /// Absolute paths and `..` are rejected.  Commits that change nothing under
+    /// the path are not counted.
     ///
     /// The commit still appears in the table if at least one change passes
     /// the filter.
