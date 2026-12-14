@@ -15,7 +15,8 @@ USAGE: inceptool-git-stats [OPTIONS] [REVISION]
 OPTIONS:
   --since <DATE>      Limit to commits on or after DATE (ISO 8601 or git date)
   --until <DATE>      Limit to commits on or before DATE
-  --path  <PATH>      Restrict diff counts to this file path / sub-directory
+  --path  <PATH>      Restrict diff counts to this file or directory, from the
+                      repository root
   --repo  <DIR>       Repository path [default: .]
   --flavour <NAME>    latte | frappe | macchiato | mocha  [default: mocha]
   -h, --help

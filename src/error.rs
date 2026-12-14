@@ -34,6 +34,10 @@ pub enum GitError {
     #[error("failed to decode commit: {0}")]
     Decode(gix::Error),
 
+    /// The `--path` filter was not relative to the repository root.
+    #[error("invalid --path '{}': give a path from the repository root, without '..'", .0.display())]
+    PathFilter(std::path::PathBuf),
+
     /// HEAD reference could not be resolved.
     #[error("could not resolve HEAD: {0}")]
     Head(gix::Error),

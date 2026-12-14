@@ -23,6 +23,8 @@ use gix::traverse::commit::simple::CommitTimeOrder;
 use crate::args::Args;
 use crate::error::{Error, GitError};
 
+use std::path::{Component, Path};
+
 const SECS_PER_DAY: i64 = 86_400;
 const SECS_PER_HOUR: i64 = 3_600;
 
@@ -67,12 +69,14 @@ pub struct CommitStat {
 ///
 /// Merge commits (more than one parent) are skipped.  If `args.revision` is
 /// set the walk starts from that rev-spec; otherwise it starts from `HEAD`.
-/// If `args.path` is set only file changes under that path are counted.
+/// If `args.path` is set only file changes at or under that path are counted;
+/// it is relative to the repository root.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Git`] if the repository cannot be opened, the revision
-/// cannot be resolved, or the commit graph cannot be walked.
+/// Returns [`Error::Git`] if the repository cannot be opened, `args.path` is
+/// absolute or contains `..`, the revision cannot be resolved, or the commit
+/// graph cannot be walked.
 ///
 /// # Examples
 ///
@@ -93,7 +97,12 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
     let tip = resolve_tip(&repo, args)?;
 
     // Convert the path filter once, outside the commit loop.
-    let path_filter: Option<String> = args.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let path_filter = args
+        .path
+        .as_deref()
+        .map(normalise_path)
+        .transpose()?
+        .unwrap_or_default();
 
     let walk = repo
         .rev_walk([tip])
@@ -148,8 +157,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
             .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
             .map_err(|e| GitError::TreeDiff(e.to_string()))?;
 
-        let (files_changed, insertions, deletions) =
-            count_changes(&repo, &changes, path_filter.as_deref())?;
+        let (files_changed, insertions, deletions) = count_changes(&repo, &changes, &path_filter)?;
 
         stats.push(CommitStat {
             date,
@@ -181,15 +189,46 @@ fn resolve_tip(repo: &gix::Repository, args: &Args) -> Result<gix::ObjectId, Err
     })
 }
 
+/// Turn `--path` into the form tree diffs use: components from the repository
+/// root joined by `/`.  The root itself (`.`) becomes empty.
+///
+/// # Errors
+///
+/// Returns [`GitError::PathFilter`] for an absolute path or one with `..`.
+fn normalise_path(path: &Path) -> Result<Vec<u8>, Error> {
+    let mut parts = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.as_encoded_bytes()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(GitError::PathFilter(path.to_path_buf()).into());
+            }
+        }
+    }
+
+    Ok(parts.join(&b'/'))
+}
+
+/// Return `true` if `location` is `filter` itself or lies inside it.  An empty
+/// filter contains everything.
+fn is_under(location: &[u8], filter: &[u8]) -> bool {
+    filter.is_empty()
+        || location
+            .strip_prefix(filter)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+}
+
 /// Aggregate `(files_changed, insertions, deletions)` across all changes,
-/// filtering to paths that start with `path_prefix` when provided.
+/// filtering to those under `path_filter` (see [`is_under`]).
 ///
 /// The tree diff also reports each directory that changed; only the entries
 /// inside them are counted.
 fn count_changes(
     repo: &gix::Repository,
     changes: &[gix::object::tree::diff::ChangeDetached],
-    path_prefix: Option<&str>,
+    path_filter: &[u8],
 ) -> Result<(u32, u32, u32), Error> {
     let mut files_changed: u32 = 0;
     let mut insertions: u32 = 0;
@@ -200,7 +239,7 @@ fn count_changes(
             continue;
         }
 
-        if path_prefix.is_some_and(|prefix| !change_location(change).starts_with_str(prefix)) {
+        if !is_under(change_location(change), path_filter) {
             continue;
         }
 
@@ -542,6 +581,48 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [(date, hour)]
             );
+
+            Ok(())
+        }
+
+        /// `src/a.txt` has one line, `src-old/b.txt` two.
+        fn two_directories() -> Result<TestRepo> {
+            let repo = TestRepo::new()?;
+            repo.write("src/a.txt", "a\n")?;
+            repo.write("src-old/b.txt", "b\nb\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+
+            Ok(repo)
+        }
+
+        #[rstest]
+        #[case("src", (1, 1, 0))]
+        #[case("src/", (1, 1, 0))]
+        #[case("./src", (1, 1, 0))]
+        #[case("src/a.txt", (1, 1, 0))]
+        #[case("src-old", (1, 2, 0))]
+        #[case(".", (2, 3, 0))]
+        fn path_filter_matches_whole_components(
+            #[case] path: &str,
+            #[case] expected: (u32, u32, u32),
+        ) -> Result<()> {
+            let repo = two_directories()?;
+
+            assert_eq!(collect(&repo, &["--path", path])?, [expected]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        #[case("/src")]
+        #[case("../src")]
+        #[case("src/../src-old")]
+        fn path_outside_the_root_syntax_is_rejected(#[case] path: &str) -> Result<()> {
+            let repo = two_directories()?;
+
+            let result = collect(&repo, &["--path", path]);
+
+            assert!(result.is_err_and(|e| e.to_string().contains("invalid --path")));
 
             Ok(())
         }
