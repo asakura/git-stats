@@ -178,6 +178,9 @@ fn resolve_tip(repo: &gix::Repository, args: &Args) -> Result<gix::ObjectId, Err
 
 /// Aggregate `(files_changed, insertions, deletions)` across all changes,
 /// filtering to paths that start with `path_prefix` when provided.
+///
+/// The tree diff also reports each directory that changed; only the entries
+/// inside them are counted.
 fn count_changes(
     repo: &gix::Repository,
     changes: &[gix::object::tree::diff::ChangeDetached],
@@ -188,6 +191,10 @@ fn count_changes(
     let mut deletions: u32 = 0;
 
     for change in changes {
+        if change.entry_mode().is_tree() {
+            continue;
+        }
+
         if path_prefix.is_some_and(|prefix| !change_location(change).starts_with_str(prefix)) {
             continue;
         }
@@ -404,6 +411,19 @@ mod tests {
             )?;
 
             assert_eq!(collect(&repo, &[])?, [(1, 3, 0), (1, 2, 0), (1, 1, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn directories_are_not_counted_as_files() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("src/deep/a.txt", "one\ntwo\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.write("src/deep/a.txt", "one\n2\n")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 1, 1), (1, 2, 0)]);
 
             Ok(())
         }
