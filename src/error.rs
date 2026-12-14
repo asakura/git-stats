@@ -6,7 +6,7 @@
 //!
 //! ```
 //! use inceptool_git_stats::error::{Error, GitError};
-//! let git_err = GitError::RevSpec("unknown ref 'typo'".into());
+//! let git_err = GitError::PathFilter("../elsewhere".into());
 //! let err: Error = git_err.into();
 //! assert!(err.to_string().starts_with("git:"));
 //! ```
@@ -52,8 +52,8 @@ pub enum GitError {
     Head(gix::Error),
 
     /// A revision specifier could not be parsed.
-    #[error("could not parse revision '{0}'")]
-    RevSpec(String),
+    #[error("could not parse revision: {0}")]
+    RevSpec(#[source] gix::Error),
 
     /// A revision specifier of a kind that is not handled.
     #[error("unsupported revision '{0}': give a single revision or a range A..B")]
@@ -62,15 +62,15 @@ pub enum GitError {
     /// An object turned out to be a different kind than expected (e.g. a blob
     /// where a commit was required).
     #[error("unexpected object kind: {0}")]
-    ObjectKind(String),
+    ObjectKind(#[source] gix::Error),
 
     /// Computing the diff between two trees failed.
     #[error("tree diff failed: {0}")]
-    TreeDiff(String),
+    TreeDiff(#[source] gix::Error),
 
     /// Accessing a commit's tree object failed.
     #[error("could not read commit tree: {0}")]
-    Tree(String),
+    Tree(#[source] gix::Error),
 }
 
 /// Statistics-layer errors produced by [`crate::stats`].
