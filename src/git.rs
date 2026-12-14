@@ -119,7 +119,9 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
         }
 
         let author = commit.author().map_err(GitError::Decode)?;
-        let (date, hour) = format_time(author.seconds());
+        let time = author.time().map_err(GitError::Decode)?;
+        // Shift by the author's UTC offset to get their wall-clock time.
+        let (date, hour) = format_time(time.seconds + i64::from(time.offset));
 
         if !date_in_range(&date, args.since.as_deref(), args.until.as_deref()) {
             continue;
@@ -300,10 +302,11 @@ fn entry_content(
     Ok(object.data.clone())
 }
 
-/// Format a Unix timestamp (seconds since Unix epoch) into `(YYYY-MM-DD, hour)`.
+/// Format seconds since the Unix epoch into `(YYYY-MM-DD, hour)`.
 ///
-/// The date is in the Gregorian calendar.  The hour is 0–23 in the author's
-/// local time (as stored in the git commit object; no timezone adjustment).
+/// The date is in the Gregorian calendar and the hour is 0–23.  No time zone is
+/// applied: for wall-clock time somewhere else, add its UTC offset in seconds
+/// to the timestamp first, as [`collect_stats`] does with the author's.
 ///
 /// # Examples
 ///
@@ -321,7 +324,7 @@ fn entry_content(
 #[must_use]
 pub fn format_time(unix_secs: i64) -> (String, u8) {
     let hour = (unix_secs.rem_euclid(SECS_PER_DAY) / SECS_PER_HOUR) as u8;
-    let (y, m, d) = days_to_ymd((unix_secs / SECS_PER_DAY) as i32);
+    let (y, m, d) = days_to_ymd(unix_secs.div_euclid(SECS_PER_DAY) as i32);
 
     (format!("{y:04}-{m:02}-{d:02}"), hour)
 }
@@ -515,6 +518,33 @@ mod tests {
 
             Ok(())
         }
+
+        #[rstest]
+        #[case("2024-01-15T23:30:00-05:00", "2024-01-15", 23)]
+        #[case("2024-01-16T00:30:00+09:00", "2024-01-16", 0)]
+        #[case("2024-01-15T10:45:00+05:45", "2024-01-15", 10)]
+        fn date_and_hour_are_local_to_the_author(
+            #[case] authored: &str,
+            #[case] date: &str,
+            #[case] hour: u8,
+        ) -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.commit(authored)?;
+            let mut args = Args::try_parse_from(["inceptool-git-stats"])?;
+            args.repo = repo.path().to_path_buf();
+
+            let stats = collect_stats(&args)?;
+
+            assert_eq!(
+                stats
+                    .iter()
+                    .map(|s| (s.date.as_str(), s.hour))
+                    .collect::<Vec<_>>(),
+                [(date, hour)]
+            );
+
+            Ok(())
+        }
     }
 
     mod days_to_ymd {
@@ -554,6 +584,11 @@ mod tests {
             let (date, hour) = format_time(86399);
             assert_eq!(date, "1970-01-01");
             assert_eq!(hour, 23u8);
+        }
+
+        #[rstest]
+        fn before_the_epoch() {
+            assert_eq!(format_time(-1), ("1969-12-31".into(), 23u8));
         }
     }
 
