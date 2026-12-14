@@ -65,8 +65,8 @@ pub struct Args {
 
     /// Path to the git repository.
     ///
-    /// May point to either the working tree root or the bare `.git` directory.
-    /// Defaults to the current working directory.
+    /// May point to the working tree, any directory inside it, or a bare or
+    /// `.git` directory.  Defaults to the current working directory.
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub repo: PathBuf,
 

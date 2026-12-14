@@ -93,7 +93,7 @@ pub struct CommitStat {
 /// }
 /// ```
 pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
-    let repo = gix::open(&args.repo).map_err(GitError::Open)?;
+    let repo = gix::discover(&args.repo).map_err(GitError::Open)?;
     let tip = resolve_tip(&repo, args)?;
 
     // Convert the path filter once, outside the commit loop.
@@ -648,6 +648,19 @@ mod tests {
             let result = collect(&repo, &["--path", path]);
 
             assert!(result.is_err_and(|e| e.to_string().contains("invalid --path")));
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn repository_is_found_from_a_subdirectory() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("src/deep/a.txt", "a\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            let mut args = Args::try_parse_from(["inceptool-git-stats"])?;
+            args.repo = repo.path().join("src/deep");
+
+            assert_eq!(collect_stats(&args)?.len(), 1);
 
             Ok(())
         }
