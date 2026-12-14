@@ -10,7 +10,7 @@ pr_labels = ["release"]
 
 # One git tag / GitHub release per version, carrying the source archive
 # (GitHub's automatic zip/tarball) plus the binaries that
-# release-binaries.yml attaches on `release: published`.
+# release-binaries.yml, called from release-plz.yml, attaches.
 [[package]]
 name = "inceptool-git-stats"
 git_tag_name = "v{{ version }}"

@@ -1,8 +1,21 @@
 name: Release Binaries
 
+# Called by release-plz.yml: GitHub starts no workflow for a release created
+# with GITHUB_TOKEN, so a `release` trigger would never fire. Run it by hand to
+# retry an upload.
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build and attach binaries to
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach binaries to
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -10,11 +23,10 @@ permissions:
 jobs:
   upload-binaries:
     name: Build & upload (${{ matrix.target }})
-    # No `pull_request` trigger exists for this workflow at all (release
-    # events only); this guard additionally no-ops the job if a fork happens
-    # to publish its own release with this same workflow file. Releases are
-    # tagged `vX.Y.Z` (see release-plz.toml).
-    if: github.repository_owner == 'asakura' && startsWith(github.event.release.tag_name, 'v')
+    # No `pull_request` trigger exists for this workflow at all; this guard
+    # additionally no-ops the job if a fork runs this same workflow file.
+    # Releases are tagged `vX.Y.Z` (see release-plz.toml).
+    if: github.repository_owner == 'asakura' && startsWith(inputs.tag, 'v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -27,6 +39,9 @@ jobs:
             package: inceptool-git-stats-aarch64-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
 
       - uses: asakura/actions/.github/actions/setup-nix@32fd43107b80ca9d29152b5d32d4bb61e8723527 # v1.0.0
         with:
@@ -36,9 +51,12 @@ jobs:
         run: nix build ".#${{ matrix.package }}" -L
 
       - name: Package archive
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          stage="inceptool-git-stats-${{ github.event.release.tag_name }}-${{ matrix.target }}"
+          stage="inceptool-git-stats-$TAG-$TARGET"
           mkdir "$stage"
           cp result/bin/inceptool-git-stats "$stage/"
           tar czf "$stage.tar.gz" "$stage"
@@ -47,8 +65,9 @@ jobs:
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
+          gh release upload "$TAG" \
             inceptool-git-stats-*.tar.gz inceptool-git-stats-*.tar.gz.sha256 \
             --repo "${{ github.repository }}" \
             --clobber
