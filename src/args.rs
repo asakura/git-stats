@@ -58,8 +58,9 @@ pub struct Args {
 
     /// Git revision, branch, or range to walk from.
     ///
-    /// Any rev-spec understood by `git rev-parse` is accepted:
-    /// `main`, `HEAD~50`, `v1.0.0`, etc.  Defaults to `HEAD`.
+    /// A single revision such as `main`, `HEAD~50` or `v1.0.0`, or a range
+    /// `A..B` for the commits reachable from `B` but not from `A`.  `^A` and
+    /// `A...B` are not supported.  Defaults to `HEAD`.
     #[arg(value_name = "REVISION")]
     pub revision: Option<String>,
 

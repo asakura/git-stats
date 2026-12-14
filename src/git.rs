@@ -17,6 +17,7 @@
 use gix::bstr::ByteSlice;
 use gix::diff::blob;
 use gix::object::tree::diff::ChangeDetached;
+use gix::revision::plumbing::Spec;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
@@ -68,7 +69,8 @@ pub struct CommitStat {
 /// Collect per-commit statistics from the repository described by `args`.
 ///
 /// Merge commits (more than one parent) are skipped.  If `args.revision` is
-/// set the walk starts from that rev-spec; otherwise it starts from `HEAD`.
+/// set the walk starts from that rev-spec, and for a range `A..B` it covers the
+/// commits reachable from `B` but not from `A`; otherwise it starts from `HEAD`.
 /// If `args.path` is set only file changes at or under that path are counted,
 /// and commits with none are left out; it is relative to the repository root.
 ///
@@ -94,7 +96,7 @@ pub struct CommitStat {
 /// ```
 pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
     let repo = gix::discover(&args.repo).map_err(GitError::Open)?;
-    let tip = resolve_tip(&repo, args)?;
+    let (tip, hidden) = resolve_revision(&repo, args)?;
 
     // Convert the path filter once, outside the commit loop.
     let path_filter = args
@@ -107,6 +109,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
     let walk = repo
         .rev_walk([tip])
         .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
+        .with_hidden(hidden)
         .all()
         .map_err(GitError::Walk)?;
 
@@ -175,28 +178,49 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
     Ok(stats)
 }
 
-/// Resolve the start revision to an [`gix::ObjectId`].
+/// Resolve `args.revision` to the commit to walk from and, for a range `A..B`,
+/// the commit whose history is left out.
 ///
-/// Uses `args.revision` when provided; falls back to `HEAD`.  An annotated tag
-/// is followed to the commit it names.
+/// Falls back to `HEAD` when no revision is given.  Annotated tags are followed
+/// to the commits they name.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Git`] wrapping either [`GitError::RevSpec`] or
-/// [`GitError::Head`].
-fn resolve_tip(repo: &gix::Repository, args: &Args) -> Result<gix::ObjectId, Error> {
-    Ok(match &args.revision {
-        Some(rev) => {
-            repo.rev_parse_single(rev.as_str())
-                .map_err(|e| GitError::RevSpec(e.to_string()))?
-                .object()
-                .map_err(GitError::Object)?
-                .peel_to_commit()
-                .map_err(|e| GitError::ObjectKind(e.to_string()))?
-                .id
+/// Returns [`Error::Git`] wrapping [`GitError::RevSpec`],
+/// [`GitError::UnsupportedRevSpec`] or [`GitError::Head`].
+fn resolve_revision(
+    repo: &gix::Repository,
+    args: &Args,
+) -> Result<(gix::ObjectId, Option<gix::ObjectId>), Error> {
+    let Some(rev) = &args.revision else {
+        return Ok((repo.head_commit().map_err(GitError::Head)?.id, None));
+    };
+
+    let spec = repo
+        .rev_parse(rev.as_str())
+        .map_err(|e| GitError::RevSpec(e.to_string()))?
+        .detach();
+
+    match spec {
+        Spec::Include(id) => Ok((peel_to_commit(repo, id)?, None)),
+        Spec::Range { from, to } => {
+            Ok((peel_to_commit(repo, to)?, Some(peel_to_commit(repo, from)?)))
         }
-        None => repo.head_commit().map_err(GitError::Head)?.id,
-    })
+        Spec::Exclude(_)
+        | Spec::Merge { .. }
+        | Spec::IncludeOnlyParents(_)
+        | Spec::ExcludeParents(_) => Err(GitError::UnsupportedRevSpec(rev.clone()).into()),
+    }
+}
+
+/// Follow `id` through any annotated tags to a commit.
+fn peel_to_commit(repo: &gix::Repository, id: gix::ObjectId) -> Result<gix::ObjectId, Error> {
+    Ok(repo
+        .find_object(id)
+        .map_err(GitError::Object)?
+        .peel_to_commit()
+        .map_err(|e| GitError::ObjectKind(e.to_string()))?
+        .id)
 }
 
 /// Turn `--path` into the form tree diffs use: components from the repository
@@ -679,6 +703,60 @@ mod tests {
             repo.git(&["tag", "--annotate", "--message=release", "v1"])?;
 
             assert_eq!(collect(&repo, &["v1"])?, [(1, 1, 0)]);
+
+            Ok(())
+        }
+
+        /// `main` has commits adding 1, 2 and 4 lines; `side` forks after the
+        /// first and adds 8.  `v1` is an annotated tag on the first.
+        fn forked() -> Result<TestRepo> {
+            let repo = TestRepo::new()?;
+            repo.write("a.txt", "x\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.git(&["tag", "--annotate", "--message=release", "v1"])?;
+            repo.git(&["switch", "--quiet", "--create", "side"])?;
+            repo.write("s.txt", "x\n".repeat(8))?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+            repo.git(&["switch", "--quiet", "main"])?;
+            repo.write("b.txt", "x\n".repeat(2))?;
+            repo.commit("2024-01-17T10:00:00+00:00")?;
+            repo.write("c.txt", "x\n".repeat(4))?;
+            repo.commit("2024-01-18T10:00:00+00:00")?;
+
+            Ok(repo)
+        }
+
+        #[rstest]
+        #[case("HEAD~1..HEAD", &[4])]
+        #[case("v1..main", &[4, 2])]
+        #[case("v1..", &[4, 2])]
+        #[case("side..main", &[4, 2])]
+        #[case("main..side", &[8])]
+        #[case("main..main", &[])]
+        fn range_excludes_what_its_start_reaches(
+            #[case] range: &str,
+            #[case] insertions: &[u32],
+        ) -> Result<()> {
+            let repo = forked()?;
+
+            let found: Vec<u32> = collect(&repo, &[range])?.iter().map(|c| c.1).collect();
+
+            assert_eq!(found, insertions);
+
+            Ok(())
+        }
+
+        #[rstest]
+        #[case("^v1")]
+        #[case("side...main")]
+        #[case("main^!")]
+        #[case("main^@")]
+        fn other_range_syntax_is_unsupported(#[case] revision: &str) -> Result<()> {
+            let repo = forked()?;
+
+            let result = collect(&repo, &[revision]);
+
+            assert!(result.is_err_and(|e| e.to_string().contains("unsupported revision")));
 
             Ok(())
         }
