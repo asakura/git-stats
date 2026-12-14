@@ -26,6 +26,9 @@ use crate::error::{Error, GitError};
 const SECS_PER_DAY: i64 = 86_400;
 const SECS_PER_HOUR: i64 = 3_600;
 
+/// How far into a file git looks for a NUL byte before calling it binary.
+const BINARY_SNIFF_LEN: usize = 8_000;
+
 /// Raw per-commit statistics extracted from the repository.
 ///
 /// One value is produced for each non-merge commit that passes the date and
@@ -222,6 +225,9 @@ fn change_location(change: &gix::object::tree::diff::ChangeDetached) -> &gix::bs
 
 /// Count `(insertions, deletions)` for a single file change via the Myers
 /// line-diff algorithm.
+///
+/// A change with a binary side has no lines, as in `git log --numstat`.
+/// `.gitattributes` is not consulted.
 fn count_change_lines(
     repo: &gix::Repository,
     change: &gix::object::tree::diff::ChangeDetached,
@@ -261,10 +267,19 @@ fn count_change_lines(
         .transpose()?
         .unwrap_or_default();
 
+    if is_binary(&old_data) || is_binary(&new_data) {
+        return Ok((0, 0));
+    }
+
     let input = blob::InternedInput::new(old_data.as_slice(), new_data.as_slice());
     let diff = blob::Diff::compute(blob::Algorithm::Myers, &input);
 
     Ok((diff.count_additions(), diff.count_removals()))
+}
+
+/// Git's heuristic: a NUL byte near the start of the content.
+fn is_binary(data: &[u8]) -> bool {
+    data.iter().take(BINARY_SNIFF_LEN).any(|&byte| byte == 0)
 }
 
 /// The text `git diff` compares for one side of a change.
@@ -483,6 +498,20 @@ mod tests {
             repo.commit("2024-01-17T10:00:00+00:00")?;
 
             assert_eq!(collect(&repo, &[])?, [(1, 0, 1), (1, 1, 1), (1, 1, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn binary_file_counts_no_lines() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("a.bin", b"\0one\ntwo\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            // One binary side is enough, as in `git log --numstat`.
+            repo.write("a.bin", "now\ntext\n")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 0, 0), (1, 0, 0)]);
 
             Ok(())
         }
