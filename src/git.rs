@@ -328,9 +328,86 @@ pub fn date_in_range(date: &str, since: Option<&str>, until: Option<&str>) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{date_in_range, days_to_ymd, format_time};
+    use super::{collect_stats, date_in_range, days_to_ymd, format_time};
 
+    use crate::{args::Args, testing::TestRepo};
+
+    use clap::Parser;
+    use color_eyre::Result;
     use rstest::rstest;
+
+    /// `(files_changed, insertions, deletions)` per commit, newest first.
+    fn collect(repo: &TestRepo, extra: &[&str]) -> Result<Vec<(u32, u32, u32)>> {
+        let mut args = Args::try_parse_from(std::iter::once(&"inceptool-git-stats").chain(extra))?;
+        args.repo = repo.path().to_path_buf();
+
+        Ok(collect_stats(&args)?
+            .iter()
+            .map(|s| (s.files_changed, s.insertions, s.deletions))
+            .collect())
+    }
+
+    mod collect_stats {
+        use super::*;
+
+        #[rstest]
+        fn root_commit_counts_every_line_as_added() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("a.txt", "one\ntwo\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 2, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn edit_counts_both_sides() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("a.txt", "one\ntwo\nthree\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.write("a.txt", "one\n2\nthree\nfour\n")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 2, 1), (1, 3, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn deletion_counts_every_line_as_removed() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("a.txt", "one\ntwo\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.remove("a.txt")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 0, 2), (1, 2, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn merge_commit_is_skipped() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("a.txt", "a\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.git(&["switch", "--quiet", "--create", "side"])?;
+            repo.write("b.txt", "b\nb\n")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+            repo.git(&["switch", "--quiet", "main"])?;
+            repo.write("c.txt", "c\nc\nc\n")?;
+            repo.commit("2024-01-17T10:00:00+00:00")?;
+            repo.git_at(
+                "2024-01-18T10:00:00+00:00",
+                &["merge", "--quiet", "--no-ff", "--no-edit", "side"],
+            )?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 3, 0), (1, 2, 0), (1, 1, 0)]);
+
+            Ok(())
+        }
+    }
 
     mod days_to_ymd {
         use super::*;
