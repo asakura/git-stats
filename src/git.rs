@@ -177,7 +177,8 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
 
 /// Resolve the start revision to an [`gix::ObjectId`].
 ///
-/// Uses `args.revision` when provided; falls back to `HEAD`.
+/// Uses `args.revision` when provided; falls back to `HEAD`.  An annotated tag
+/// is followed to the commit it names.
 ///
 /// # Errors
 ///
@@ -185,10 +186,15 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
 /// [`GitError::Head`].
 fn resolve_tip(repo: &gix::Repository, args: &Args) -> Result<gix::ObjectId, Error> {
     Ok(match &args.revision {
-        Some(rev) => repo
-            .rev_parse_single(rev.as_str())
-            .map_err(|e| GitError::RevSpec(e.to_string()))?
-            .detach(),
+        Some(rev) => {
+            repo.rev_parse_single(rev.as_str())
+                .map_err(|e| GitError::RevSpec(e.to_string()))?
+                .object()
+                .map_err(GitError::Object)?
+                .peel_to_commit()
+                .map_err(|e| GitError::ObjectKind(e.to_string()))?
+                .id
+        }
         None => repo.head_commit().map_err(GitError::Head)?.id,
     })
 }
@@ -661,6 +667,18 @@ mod tests {
             args.repo = repo.path().join("src/deep");
 
             assert_eq!(collect_stats(&args)?.len(), 1);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn annotated_tag_is_a_revision() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("a.txt", "a\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.git(&["tag", "--annotate", "--message=release", "v1"])?;
+
+            assert_eq!(collect(&repo, &["v1"])?, [(1, 1, 0)]);
 
             Ok(())
         }
