@@ -27,6 +27,12 @@ const BAR_WIDTH: usize = 40;
 /// Standard deviation threshold for anomaly detection.
 const ANOMALY_SIGMA: f64 = 2.0;
 
+/// Whether `hour` lies in the peak window that begins at `start`, which may
+/// wrap past midnight.
+const fn in_window(hour: u32, start: u32) -> bool {
+    (hour + 24 - start) % 24 < stats::PEAK_WINDOW
+}
+
 /// Column extractor macro
 ///
 /// Extracts a typed column from a [`DataFrame`] into a `Vec<T>`. The four numeric
@@ -253,8 +259,7 @@ impl Renderer {
             let count = slots[h as usize];
             let bar_len = (count as usize * BAR_WIDTH) / max_count as usize;
             let bar = "#".repeat(bar_len);
-            let in_peak =
-                peak.is_some_and(|(start, _)| h >= start && h < start + stats::PEAK_WINDOW);
+            let in_peak = peak.is_some_and(|(start, _)| in_window(h, start));
             let style = if in_peak { peak_style } else { bar_style };
 
             write!(
@@ -448,11 +453,24 @@ fn get_str_col<'a>(df: &'a DataFrame, name: &str) -> Result<Vec<&'a str>, Error>
 
 #[cfg(test)]
 mod tests {
-    use super::Renderer;
+    use super::{Renderer, in_window};
     use crate::args::Flavour;
     use crate::stats::{build_frame, hour_distribution};
 
     use rstest::rstest;
+
+    mod in_window {
+        use super::*;
+
+        #[rstest]
+        #[case::first_hour(23, true)]
+        #[case::after_midnight(1, true)]
+        #[case::past_the_end(2, false)]
+        #[case::before_the_start(22, false)]
+        fn window_from_23(#[case] hour: u32, #[case] expected: bool) {
+            assert_eq!(in_window(hour, 23), expected);
+        }
+    }
 
     mod render {
         use super::*;

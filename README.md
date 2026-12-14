@@ -53,7 +53,8 @@ The peak 3-hour window is highlighted.
 
 ### Analysis
 
-- **Peak coding window** — 3-hour band with most commits.
+- **Peak coding window** — 3-hour band with most commits; it may wrap past
+  midnight.
 - **Anomalous days** — days with a net delta more than 2σ from the mean.
 - **Active weeks** — number of ISO calendar weeks with at least one commit.
 
