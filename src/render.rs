@@ -14,7 +14,7 @@
 
 use std::io::Write;
 
-use anstyle::{AnsiColor, Color, Style};
+use anstyle::{AnsiColor, Color, RgbColor, Style};
 use polars::prelude::DataFrame;
 
 use crate::args::Flavour;
@@ -65,10 +65,14 @@ macro_rules! get_col {
 #[derive(Debug)]
 pub struct Renderer {
     flavour: catppuccin::Flavor,
+    truecolor: bool,
 }
 
 impl Renderer {
     /// Create a renderer for the given Catppuccin flavour.
+    ///
+    /// Colours are 24-bit when `COLORTERM` is `truecolor` or `24bit`,
+    /// otherwise the nearest of the 16 ANSI colours.
     ///
     /// # Examples
     ///
@@ -83,6 +87,7 @@ impl Renderer {
     pub fn new(flavour: Flavour) -> Self {
         Self {
             flavour: catppuccin::Flavor::from(flavour),
+            truecolor: anstyle_query::truecolor(),
         }
     }
 
@@ -337,40 +342,47 @@ impl Renderer {
     // colour helpers
 
     fn style_header(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.lavender).bold()
+        self.fg(&self.flavour.colors.lavender).bold()
+    }
+
+    fn fg(&self, color: &catppuccin::Color) -> Style {
+        catppuccin_fg(color, self.truecolor)
     }
 
     fn style_separator(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.overlay0)
+        self.fg(&self.flavour.colors.overlay0)
     }
 
     fn style_positive(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.green)
+        self.fg(&self.flavour.colors.green)
     }
 
     fn style_negative(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.red)
+        self.fg(&self.flavour.colors.red)
     }
 
     fn style_bar(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.blue)
+        self.fg(&self.flavour.colors.blue)
     }
 
     fn style_dim(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.subtext0)
+        self.fg(&self.flavour.colors.subtext0)
     }
 
     fn style_overlay(&self) -> Style {
-        catppuccin_fg(&self.flavour.colors.yellow)
+        self.fg(&self.flavour.colors.yellow)
     }
 }
 
-fn catppuccin_fg(color: &catppuccin::Color) -> Style {
-    Style::new().fg_color(Some(Color::Ansi(rgb_to_nearest_ansi(
-        color.rgb.r,
-        color.rgb.g,
-        color.rgb.b,
-    ))))
+fn catppuccin_fg(color: &catppuccin::Color, truecolor: bool) -> Style {
+    let catppuccin::Rgb { r, g, b } = color.rgb;
+    let color = if truecolor {
+        Color::Rgb(RgbColor(r, g, b))
+    } else {
+        Color::Ansi(rgb_to_nearest_ansi(r, g, b))
+    };
+
+    Style::new().fg_color(Some(color))
 }
 
 /// Map an RGB triple to the nearest ANSI 16-colour code for broad terminal
@@ -453,10 +465,11 @@ fn get_str_col<'a>(df: &'a DataFrame, name: &str) -> Result<Vec<&'a str>, Error>
 
 #[cfg(test)]
 mod tests {
-    use super::{Renderer, in_window};
+    use super::{Renderer, catppuccin_fg, in_window};
     use crate::args::Flavour;
     use crate::stats::{build_frame, hour_distribution};
 
+    use anstyle::{AnsiColor, Color, RgbColor};
     use rstest::rstest;
 
     mod in_window {
@@ -469,6 +482,22 @@ mod tests {
         #[case::before_the_start(22, false)]
         fn window_from_23(#[case] hour: u32, #[case] expected: bool) {
             assert_eq!(in_window(hour, 23), expected);
+        }
+    }
+
+    mod catppuccin_fg {
+        use super::*;
+
+        #[rstest]
+        #[case::truecolor(true, Color::Rgb(RgbColor(166, 227, 161)))]
+        #[case::sixteen_colours(false, Color::Ansi(AnsiColor::BrightWhite))]
+        fn picks_the_colour(#[case] truecolor: bool, #[case] expected: Color) {
+            let green = catppuccin::PALETTE.mocha.colors.green;
+
+            assert_eq!(
+                catppuccin_fg(&green, truecolor).get_fg_color(),
+                Some(expected)
+            );
         }
     }
 
