@@ -226,31 +226,63 @@ fn count_change_lines(
     repo: &gix::Repository,
     change: &gix::object::tree::diff::ChangeDetached,
 ) -> Result<(u32, u32), Error> {
-    let (old_id, new_id) = match change {
-        ChangeDetached::Addition { id, .. } => (None, Some(*id)),
-        ChangeDetached::Deletion { id, .. } => (Some(*id), None),
+    let (old, new) = match change {
+        ChangeDetached::Addition { entry_mode, id, .. } => (None, Some((*entry_mode, *id))),
+        ChangeDetached::Deletion { entry_mode, id, .. } => (Some((*entry_mode, *id)), None),
         ChangeDetached::Modification {
-            previous_id, id, ..
-        } => (Some(*previous_id), Some(*id)),
-        ChangeDetached::Rewrite { source_id, id, .. } => (Some(*source_id), Some(*id)),
+            previous_entry_mode,
+            previous_id,
+            entry_mode,
+            id,
+            ..
+        } => (
+            Some((*previous_entry_mode, *previous_id)),
+            Some((*entry_mode, *id)),
+        ),
+        ChangeDetached::Rewrite {
+            source_entry_mode,
+            source_id,
+            entry_mode,
+            id,
+            ..
+        } => (
+            Some((*source_entry_mode, *source_id)),
+            Some((*entry_mode, *id)),
+        ),
     };
 
-    let old_data: Vec<u8> = old_id
-        .map(|id| repo.find_object(id).map(|o| o.data.clone()))
-        .transpose()
-        .map_err(GitError::Object)?
+    let old_data = old
+        .map(|(mode, id)| entry_content(repo, mode, id))
+        .transpose()?
         .unwrap_or_default();
 
-    let new_data: Vec<u8> = new_id
-        .map(|id| repo.find_object(id).map(|o| o.data.clone()))
-        .transpose()
-        .map_err(GitError::Object)?
+    let new_data = new
+        .map(|(mode, id)| entry_content(repo, mode, id))
+        .transpose()?
         .unwrap_or_default();
 
     let input = blob::InternedInput::new(old_data.as_slice(), new_data.as_slice());
     let diff = blob::Diff::compute(blob::Algorithm::Myers, &input);
 
     Ok((diff.count_additions(), diff.count_removals()))
+}
+
+/// The text `git diff` compares for one side of a change.
+///
+/// A submodule entry names a commit in another repository, so there is no
+/// object to read here; git puts a single line naming that commit in its place.
+fn entry_content(
+    repo: &gix::Repository,
+    mode: gix::object::tree::EntryMode,
+    id: gix::ObjectId,
+) -> Result<Vec<u8>, Error> {
+    if mode.is_commit() {
+        return Ok(format!("Subproject commit {id}\n").into_bytes());
+    }
+
+    let object = repo.find_object(id).map_err(GitError::Object)?;
+
+    Ok(object.data.clone())
 }
 
 /// Format a Unix timestamp (seconds since Unix epoch) into `(YYYY-MM-DD, hour)`.
@@ -343,6 +375,8 @@ mod tests {
     use color_eyre::Result;
     use rstest::rstest;
 
+    use std::fs;
+
     /// `(files_changed, insertions, deletions)` per commit, newest first.
     fn collect(repo: &TestRepo, extra: &[&str]) -> Result<Vec<(u32, u32, u32)>> {
         let mut args = Args::try_parse_from(std::iter::once(&"inceptool-git-stats").chain(extra))?;
@@ -424,6 +458,31 @@ mod tests {
             repo.commit("2024-01-16T10:00:00+00:00")?;
 
             assert_eq!(collect(&repo, &[])?, [(1, 1, 1), (1, 2, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn submodule_counts_one_line_per_side() -> Result<()> {
+            let repo = TestRepo::new()?;
+            // The submodule's commits are not in this repository's object database.
+            fs::create_dir(repo.path().join("sub"))?;
+            let gitlink = |id: &str| {
+                repo.git(&[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{id},sub"),
+                ])
+            };
+            gitlink(&"1".repeat(40))?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            gitlink(&"2".repeat(40))?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+            fs::remove_dir(repo.path().join("sub"))?;
+            repo.commit("2024-01-17T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(1, 0, 1), (1, 1, 1), (1, 1, 0)]);
 
             Ok(())
         }
