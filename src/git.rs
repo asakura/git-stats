@@ -441,7 +441,11 @@ fn entry_content(
 mod tests {
     use super::{collect_stats, local_time, parse_day};
 
-    use crate::{args::Args, error::Error, testing::TestRepo};
+    use crate::{
+        args::Args,
+        error::{Error, GitError},
+        testing::TestRepo,
+    };
 
     use chrono::NaiveDate;
     use clap::Parser;
@@ -704,7 +708,10 @@ mod tests {
 
             let result = collect(&repo, &["--path", path]);
 
-            assert!(result.is_err_and(|e| e.to_string().contains("invalid --path")));
+            assert!(result.is_err_and(|e| matches!(
+                e.downcast_ref(),
+                Some(Error::Git(e)) if matches!(**e, GitError::PathFilter(_))
+            )));
 
             Ok(())
         }
@@ -800,7 +807,10 @@ mod tests {
 
             let result = collect(&repo, &[revision]);
 
-            assert!(result.is_err_and(|e| e.to_string().contains("unsupported revision")));
+            assert!(result.is_err_and(|e| matches!(
+                e.downcast_ref(),
+                Some(Error::Git(e)) if matches!(**e, GitError::UnsupportedRevSpec(_))
+            )));
 
             Ok(())
         }
@@ -841,7 +851,10 @@ mod tests {
 
             let result = parse_day("--since", input, &now);
 
-            assert!(result.is_err_and(|e| e.to_string().contains("invalid --since date")));
+            assert!(matches!(
+                result,
+                Err(Error::Git(e)) if matches!(*e, GitError::Date { flag: "--since", .. })
+            ));
 
             Ok(())
         }
@@ -871,7 +884,10 @@ mod tests {
         fn instant_beyond_the_calendar_is_rejected() {
             let result = local_time(gix::date::Time::new(i64::MAX, 0));
 
-            assert!(result.is_err_and(|e| e.to_string().contains("out of range")));
+            assert!(matches!(
+                result,
+                Err(Error::Git(e)) if matches!(*e, GitError::Timestamp(_))
+            ));
         }
     }
 }
