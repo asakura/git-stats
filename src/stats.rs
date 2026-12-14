@@ -10,6 +10,7 @@
 
 // polars re-exports a web of interconnected traits (.lazy(), Series::new, …);
 // the glob is the idiomatic import style and avoids fragile per-trait listings.
+use chrono::{NaiveDate, Timelike as _};
 use polars::prelude::*;
 
 use crate::error::{Error, StatsError};
@@ -49,8 +50,7 @@ macro_rules! get_col {
 /// use inceptool_git_stats::stats::daily_rows;
 ///
 /// let rows = daily_rows(&[CommitStat {
-///     date: "2024-01-15".into(),
-///     hour: 10,
+///     authored: "2024-01-15T10:00:00+00:00".parse().unwrap(),
 ///     insertions: 120,
 ///     deletions: 30,
 ///     files_changed: 5,
@@ -58,10 +58,10 @@ macro_rules! get_col {
 /// .unwrap();
 /// assert_eq!(rows[0].total, 90); // 120 - 30
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DayRow {
-    /// Calendar date (YYYY-MM-DD).
-    pub date: String,
+    /// Calendar date, as the authors saw it.
+    pub date: NaiveDate,
     /// Non-merge commit count.
     pub commits: u32,
     /// Lines inserted.
@@ -99,8 +99,7 @@ pub struct DayRow {
 /// use inceptool_git_stats::stats::daily_rows;
 ///
 /// let stats = vec![CommitStat {
-///     date: "2024-01-15".into(),
-///     hour: 10,
+///     authored: "2024-01-15T10:00:00+00:00".parse().unwrap(),
 ///     insertions: 120,
 ///     deletions: 30,
 ///     files_changed: 5,
@@ -115,7 +114,7 @@ pub fn daily_rows(stats: &[CommitStat]) -> Result<Vec<DayRow>, Error> {
 
     let df = build_frame(stats)?;
 
-    let dates = get_str_col(&df, "date")?;
+    let dates = get_date_col(&df, "date")?;
     let commits = get_col!(df, "commits", UInt32, u32, u32)?;
     let ins = get_col!(df, "ins", UInt32, u32, u32)?;
     let del = get_col!(df, "del", UInt32, u32, u32)?;
@@ -131,8 +130,8 @@ pub fn daily_rows(stats: &[CommitStat]) -> Result<Vec<DayRow>, Error> {
     Ok(dates
         .iter()
         .enumerate()
-        .map(|(i, date)| DayRow {
-            date: (*date).to_owned(),
+        .map(|(i, &date)| DayRow {
+            date,
             commits: commits[i],
             ins: ins[i],
             del: del[i],
@@ -154,25 +153,25 @@ pub fn daily_rows(stats: &[CommitStat]) -> Result<Vec<DayRow>, Error> {
 fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
     // Single pass over stats to build the four input columns.
     let capacity = stats.len();
-    let mut dates = Vec::with_capacity(capacity);
     let mut ins = Vec::<u32>::with_capacity(capacity);
     let mut del = Vec::<u32>::with_capacity(capacity);
     let mut files = Vec::<u32>::with_capacity(capacity);
 
     for s in stats {
-        dates.push(s.date.as_str());
         ins.push(s.insertions);
         del.push(s.deletions);
         files.push(s.files_changed);
     }
 
-    let raw = df!(
-        "date"  => &dates,
+    let mut raw = df!(
         "ins"   => &ins,
         "del"   => &del,
         "files" => &files,
     )
     .map_err(StatsError::Polars)?;
+    let dates = stats.iter().map(|s| s.authored.date_naive());
+    raw.with_column(date_column(dates))
+        .map_err(StatsError::Polars)?;
 
     // Aggregate by date.
     let by_day = raw
@@ -251,7 +250,7 @@ pub fn hour_distribution(stats: &[CommitStat]) -> Vec<(u32, u32)> {
     let mut slots = [0u32; 24];
 
     for s in stats {
-        slots[usize::from(s.hour)] += 1;
+        slots[s.authored.hour() as usize] += 1;
     }
 
     slots
@@ -318,13 +317,18 @@ fn rolling_mean_active_days(
         .collect())
 }
 
-/// String column extractor (returns borrowed `&str`, no cast needed).
-fn get_str_col<'a>(df: &'a DataFrame, name: &str) -> Result<Vec<&'a str>, Error> {
+/// A `date` column of Polars' own date type.
+fn date_column(dates: impl Iterator<Item = NaiveDate>) -> Column {
+    DateChunked::from_naive_date("date".into(), dates).into_column()
+}
+
+/// Date column extractor, rejecting nulls.
+fn get_date_col(df: &DataFrame, name: &str) -> Result<Vec<NaiveDate>, Error> {
     df.column(name)
         .map_err(StatsError::Polars)?
-        .str()
+        .date()
         .map_err(StatsError::Polars)?
-        .iter()
+        .as_date_iter()
         .map(|v| v.ok_or_else(|| Error::Stats(StatsError::MissingColumn(name.to_owned()).into())))
         .collect()
 }
@@ -407,7 +411,7 @@ pub mod analysis {
         Ok(rows
             .iter()
             .filter(|r| (r.total as f64 - mean).abs() > threshold)
-            .cloned()
+            .copied()
             .collect())
     }
 
@@ -430,8 +434,7 @@ pub mod analysis {
             return Ok(Vec::new());
         }
 
-        let df = df!(
-            "date"    => rows.iter().map(|r| r.date.as_str()).collect::<Vec<_>>(),
+        let mut df = df!(
             "commits" => rows.iter().map(|r| r.commits).collect::<Vec<_>>(),
             "ins"     => rows.iter().map(|r| r.ins).collect::<Vec<_>>(),
             "del"     => rows.iter().map(|r| r.del).collect::<Vec<_>>(),
@@ -439,17 +442,14 @@ pub mod analysis {
         )
         .map_err(StatsError::Polars)?;
 
-        let format = StrptimeOptions {
-            format: Some("%Y-%m-%d".into()),
-            ..StrptimeOptions::default()
-        };
-        let date = col("date").str().to_date(format);
+        df.with_column(super::date_column(rows.iter().map(|r| r.date)))
+            .map_err(StatsError::Polars)?;
 
         let weeks = df
             .lazy()
             .with_columns([
-                date.clone().dt().iso_year().alias("year"),
-                date.dt().week().alias("week"),
+                col("date").dt().iso_year().alias("year"),
+                col("date").dt().week().alias("week"),
             ])
             .group_by([col("year"), col("week")])
             .agg([
@@ -524,34 +524,39 @@ pub mod analysis {
 mod tests {
     use super::analysis::{WeekRow, anomalous_days, peak_hour_band, weekly_summary};
     use super::{DayRow, daily_rows, hour_distribution};
-    use crate::{error::Error, git::CommitStat};
+    use crate::git::CommitStat;
 
+    use chrono::NaiveDate;
+    use color_eyre::Result;
     use rstest::rstest;
 
-    fn make_stat(date: &str, hour: u8, ins: u32, del: u32, files: u32) -> CommitStat {
-        CommitStat {
-            date: date.into(),
-            hour,
+    fn make_stat(date: &str, hour: u8, ins: u32, del: u32, files: u32) -> Result<CommitStat> {
+        Ok(CommitStat {
+            authored: format!("{date}T{hour:02}:00:00+00:00").parse()?,
             insertions: ins,
             deletions: del,
             files_changed: files,
-        }
+        })
+    }
+
+    fn day(date: &str) -> Result<NaiveDate> {
+        Ok(date.parse()?)
     }
 
     mod daily_rows {
         use super::*;
 
         #[rstest]
-        fn one_day_fills_every_column() -> Result<(), Error> {
+        fn one_day_fills_every_column() -> Result<()> {
             let rows = daily_rows(&[
-                make_stat("2024-01-15", 9, 50, 10, 2),
-                make_stat("2024-01-15", 14, 70, 20, 3),
+                make_stat("2024-01-15", 9, 50, 10, 2)?,
+                make_stat("2024-01-15", 14, 70, 20, 3)?,
             ])?;
 
             assert_eq!(
                 rows,
                 [DayRow {
-                    date: "2024-01-15".into(),
+                    date: day("2024-01-15")?,
                     commits: 2,
                     ins: 120,
                     del: 30,
@@ -570,30 +575,21 @@ mod tests {
         }
 
         #[rstest]
-        fn days_are_sorted_and_accumulate() -> Result<(), Error> {
+        fn days_are_sorted_and_accumulate() -> Result<()> {
             let rows = daily_rows(&[
-                make_stat("2024-01-16", 9, 10, 50, 1),
-                make_stat("2024-01-15", 14, 70, 20, 3),
+                make_stat("2024-01-16", 9, 10, 50, 1)?,
+                make_stat("2024-01-15", 14, 70, 20, 3)?,
             ])?;
             let running: Vec<_> = rows
                 .iter()
-                .map(|r| {
-                    (
-                        r.date.as_str(),
-                        r.total,
-                        r.roll7,
-                        r.cum_ins,
-                        r.cum_del,
-                        r.cum_total,
-                    )
-                })
+                .map(|r| (r.date, r.total, r.roll7, r.cum_ins, r.cum_del, r.cum_total))
                 .collect();
 
             assert_eq!(
                 running,
                 [
-                    ("2024-01-15", 50, 50.0, 70, 20, 50),
-                    ("2024-01-16", -40, 5.0, 80, 70, 10),
+                    (day("2024-01-15")?, 50, 50.0, 70, 20, 50),
+                    (day("2024-01-16")?, -40, 5.0, 80, 70, 10),
                 ]
             );
 
@@ -601,11 +597,11 @@ mod tests {
         }
 
         #[rstest]
-        fn rolling_mean_covers_seven_active_days() -> Result<(), Error> {
+        fn rolling_mean_covers_seven_active_days() -> Result<()> {
             // Eight active days adding 1, 2, … 8 lines.
             let stats: Vec<_> = (1..=8)
                 .map(|day| make_stat(&format!("2024-01-{:02}", day * 3), 9, day, 0, 1))
-                .collect();
+                .collect::<Result<_>>()?;
 
             let rows = daily_rows(&stats)?;
 
@@ -616,8 +612,8 @@ mod tests {
         }
 
         #[rstest]
-        fn churn_without_insertions_divides_by_one() -> Result<(), Error> {
-            let rows = daily_rows(&[make_stat("2024-01-15", 10, 0, 50, 1)])?;
+        fn churn_without_insertions_divides_by_one() -> Result<()> {
+            let rows = daily_rows(&[make_stat("2024-01-15", 10, 0, 50, 1)?])?;
 
             assert_eq!(
                 rows.iter().map(|r| r.churn_pct).collect::<Vec<_>>(),
@@ -628,7 +624,7 @@ mod tests {
         }
 
         #[rstest]
-        fn empty_input() -> Result<(), Error> {
+        fn empty_input() -> Result<()> {
             assert_eq!(daily_rows(&[])?, []);
 
             Ok(())
@@ -644,36 +640,42 @@ mod tests {
         }
 
         #[rstest]
-        fn single_hour_counted() {
+        fn single_hour_counted() -> Result<()> {
             let stats = vec![
-                make_stat("2024-01-15", 10, 1, 0, 1),
-                make_stat("2024-01-15", 10, 1, 0, 1),
+                make_stat("2024-01-15", 10, 1, 0, 1)?,
+                make_stat("2024-01-15", 10, 1, 0, 1)?,
             ];
             let dist = hour_distribution(&stats);
 
             assert_eq!(dist.len(), 1);
             assert_eq!(dist[0], (10, 2));
+
+            Ok(())
         }
 
         #[rstest]
-        fn multiple_hours_sorted() {
+        fn multiple_hours_sorted() -> Result<()> {
             let stats = vec![
-                make_stat("2024-01-15", 14, 1, 0, 1),
-                make_stat("2024-01-15", 9, 1, 0, 1),
-                make_stat("2024-01-15", 14, 1, 0, 1),
+                make_stat("2024-01-15", 14, 1, 0, 1)?,
+                make_stat("2024-01-15", 9, 1, 0, 1)?,
+                make_stat("2024-01-15", 14, 1, 0, 1)?,
             ];
             let dist = hour_distribution(&stats);
 
             assert_eq!(dist, [(9, 1), (14, 2)]);
+
+            Ok(())
         }
 
         #[rstest]
-        fn zero_hours_omitted() {
-            let stats = vec![make_stat("2024-01-15", 5, 1, 0, 1)];
+        fn zero_hours_omitted() -> Result<()> {
+            let stats = vec![make_stat("2024-01-15", 5, 1, 0, 1)?];
             let dist = hour_distribution(&stats);
 
             assert_eq!(dist.len(), 1);
             assert_eq!(dist[0].0, 5);
+
+            Ok(())
         }
     }
 
@@ -681,25 +683,25 @@ mod tests {
         use super::*;
 
         #[rstest]
-        fn returns_the_outlying_day() -> Result<(), Error> {
+        fn returns_the_outlying_day() -> Result<()> {
             let stats: Vec<_> = (1..=7)
                 .map(|day| {
                     let ins = if day == 4 { 100 } else { 1 };
                     make_stat(&format!("2024-01-{day:02}"), 9, ins, 0, 1)
                 })
-                .collect();
+                .collect::<Result<_>>()?;
 
             let days = anomalous_days(&daily_rows(&stats)?, 2.0)?;
-            let dates: Vec<&str> = days.iter().map(|r| r.date.as_str()).collect();
+            let dates: Vec<NaiveDate> = days.iter().map(|r| r.date).collect();
 
-            assert_eq!(dates, ["2024-01-04"]);
+            assert_eq!(dates, [day("2024-01-04")?]);
 
             Ok(())
         }
 
         #[rstest]
-        fn a_single_day_is_not_anomalous() -> Result<(), Error> {
-            let rows = daily_rows(&[make_stat("2024-01-15", 9, 100, 0, 1)])?;
+        fn a_single_day_is_not_anomalous() -> Result<()> {
+            let rows = daily_rows(&[make_stat("2024-01-15", 9, 100, 0, 1)?])?;
 
             assert_eq!(anomalous_days(&rows, 2.0)?, []);
 
@@ -711,12 +713,12 @@ mod tests {
         use super::*;
 
         #[rstest]
-        fn days_of_one_week_are_summed() -> Result<(), Error> {
+        fn days_of_one_week_are_summed() -> Result<()> {
             // Monday and Sunday of one week, then the next Monday.
             let rows = daily_rows(&[
-                make_stat("2024-01-15", 9, 1, 0, 1),
-                make_stat("2024-01-21", 9, 2, 5, 1),
-                make_stat("2024-01-22", 9, 4, 0, 1),
+                make_stat("2024-01-15", 9, 1, 0, 1)?,
+                make_stat("2024-01-21", 9, 2, 5, 1)?,
+                make_stat("2024-01-22", 9, 4, 0, 1)?,
             ])?;
 
             assert_eq!(
@@ -745,10 +747,10 @@ mod tests {
         }
 
         #[rstest]
-        fn same_week_number_in_different_years_stays_apart() -> Result<(), Error> {
+        fn same_week_number_in_different_years_stays_apart() -> Result<()> {
             let rows = daily_rows(&[
-                make_stat("2023-01-02", 9, 1, 0, 1),
-                make_stat("2024-01-01", 9, 2, 0, 1),
+                make_stat("2023-01-02", 9, 1, 0, 1)?,
+                make_stat("2024-01-01", 9, 2, 0, 1)?,
             ])?;
 
             let weeks: Vec<_> = weekly_summary(&rows)?

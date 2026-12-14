@@ -1,8 +1,8 @@
 //! Git repository traversal using [`gix`].
 //!
 //! Walks the commit graph from the given revision (defaulting to `HEAD`),
-//! skipping merge commits, and collects per-commit statistics: author date,
-//! hour, line insertions, line deletions, and files changed.
+//! skipping merge commits, and collects per-commit statistics: author date and
+//! time, line insertions, line deletions, and files changed.
 //!
 //! ```no_run
 //! use inceptool_git_stats::args::Args;
@@ -14,6 +14,7 @@
 //! assert!(stats.iter().all(|s| s.files_changed > 0 || s.insertions == 0));
 //! ```
 
+use chrono::{DateTime, FixedOffset, NaiveDate, Offset as _, Utc};
 use gix::bstr::ByteSlice;
 use gix::date::ZonedDateTime;
 use gix::diff::blob;
@@ -26,9 +27,6 @@ use crate::args::Args;
 use crate::error::{Error, GitError};
 
 use std::path::{Component, Path};
-
-const SECS_PER_DAY: i64 = 86_400;
-const SECS_PER_HOUR: i64 = 3_600;
 
 /// How far into a file git looks for a NUL byte before calling it binary.
 const BINARY_SNIFF_LEN: usize = 8_000;
@@ -45,20 +43,17 @@ const BINARY_SNIFF_LEN: usize = 8_000;
 /// use inceptool_git_stats::git::CommitStat;
 ///
 /// let s = CommitStat {
-///     date: "2024-06-01".into(),
-///     hour: 14,
+///     authored: "2024-06-01T14:30:00+02:00".parse().unwrap(),
 ///     insertions: 42,
 ///     deletions: 7,
 ///     files_changed: 3,
 /// };
 /// assert_eq!(s.insertions - s.deletions, 35);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct CommitStat {
-    /// Author date in `YYYY-MM-DD` format.
-    pub date: String,
-    /// Author local hour of day (`0`–`23`).
-    pub hour: u8,
+    /// When the commit was authored, in the author's own UTC offset.
+    pub authored: DateTime<FixedOffset>,
     /// Lines inserted by this commit.
     pub insertions: u32,
     /// Lines deleted by this commit.
@@ -91,9 +86,10 @@ pub struct CommitStat {
 ///
 /// let args = Args::try_parse_from(["inceptool-git-stats", "--since", "2024-01-01"]).unwrap();
 /// let stats = collect_stats(&args).unwrap();
+/// let since: chrono::NaiveDate = "2024-01-01".parse().unwrap();
 ///
 /// for s in &stats {
-///     assert!(s.date.as_str() >= "2024-01-01");
+///     assert!(s.authored.date_naive() >= since);
 /// }
 /// ```
 pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
@@ -147,10 +143,10 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
 
         let author = commit.author().map_err(GitError::Decode)?;
         let time = author.time().map_err(GitError::Decode)?;
-        // Shift by the author's UTC offset to get their wall-clock time.
-        let (date, hour) = format_time(time.seconds + i64::from(time.offset));
+        let authored = local_time(time)?;
+        let date = authored.date_naive();
 
-        if !date_in_range(&date, since.as_deref(), until.as_deref()) {
+        if since.is_some_and(|since| date < since) || until.is_some_and(|until| date > until) {
             continue;
         }
 
@@ -182,8 +178,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
         }
 
         stats.push(CommitStat {
-            date,
-            hour,
+            authored,
             insertions,
             deletions,
             files_changed,
@@ -238,7 +233,7 @@ fn peel_to_commit(repo: &gix::Repository, id: gix::ObjectId) -> Result<gix::Obje
         .id)
 }
 
-/// Turn the value of `--since` or `--until` into a `YYYY-MM-DD` day.
+/// Turn the value of `--since` or `--until` into a day.
 ///
 /// Relative forms are resolved against `now`; a timestamp with its own offset
 /// gives the day in that offset.
@@ -246,13 +241,30 @@ fn peel_to_commit(repo: &gix::Repository, id: gix::ObjectId) -> Result<gix::Obje
 /// # Errors
 ///
 /// Returns [`GitError::Date`] if `input` is not a date.
-fn parse_day(flag: &'static str, input: &str, now: &ZonedDateTime) -> Result<String, Error> {
+fn parse_day(flag: &'static str, input: &str, now: &ZonedDateTime) -> Result<NaiveDate, Error> {
     let time = gix::date::parse(input, Some(now.clone())).map_err(|_| GitError::Date {
         flag,
         value: input.to_owned(),
     })?;
 
-    Ok(format_time(time.seconds + i64::from(time.offset)).0)
+    Ok(local_time(time)?.date_naive())
+}
+
+/// Convert a git timestamp into wall-clock time at its own UTC offset.
+///
+/// A commit can record an offset of a day or more, which no time zone has; such
+/// a time is read as UTC rather than failing the whole run.
+///
+/// # Errors
+///
+/// Returns [`GitError::Timestamp`] if the instant is beyond the calendar's
+/// range.
+fn local_time(time: gix::date::Time) -> Result<DateTime<FixedOffset>, Error> {
+    let offset = FixedOffset::east_opt(time.offset).unwrap_or_else(|| Utc.fix());
+    let instant =
+        DateTime::from_timestamp(time.seconds, 0).ok_or(GitError::Timestamp(time.seconds))?;
+
+    Ok(instant.with_timezone(&offset))
 }
 
 /// Turn `--path` into the form tree diffs use: components from the repository
@@ -425,93 +437,13 @@ fn entry_content(
     Ok(object.data.clone())
 }
 
-/// Format seconds since the Unix epoch into `(YYYY-MM-DD, hour)`.
-///
-/// The date is in the Gregorian calendar and the hour is 0–23.  No time zone is
-/// applied: for wall-clock time somewhere else, add its UTC offset in seconds
-/// to the timestamp first, as [`collect_stats`] does with the author's.
-///
-/// # Examples
-///
-/// ```
-/// use inceptool_git_stats::git::format_time;
-///
-/// assert_eq!(format_time(0), ("1970-01-01".into(), 0u8));
-/// assert_eq!(format_time(1_705_328_920), ("2024-01-15".into(), 14u8));
-///
-/// // Last second of 1970-01-01
-/// let (date, hour) = format_time(86399);
-/// assert_eq!(date, "1970-01-01");
-/// assert_eq!(hour, 23u8);
-/// ```
-#[must_use]
-pub fn format_time(unix_secs: i64) -> (String, u8) {
-    let hour = (unix_secs.rem_euclid(SECS_PER_DAY) / SECS_PER_HOUR) as u8;
-    let (y, m, d) = days_to_ymd(unix_secs.div_euclid(SECS_PER_DAY) as i32);
-
-    (format!("{y:04}-{m:02}-{d:02}"), hour)
-}
-
-/// Convert days since Unix epoch (1970-01-01) to `(year, month, day)`.
-///
-/// Algorithm: <https://howardhinnant.github.io/date_algorithms.html#civil_from_days>.
-const fn days_to_ymd(z: i32) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i32 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-
-    (y, m, d)
-}
-
-/// Return `true` if `date` (YYYY-MM-DD) falls within the optional
-/// `[since, until]` window.
-///
-/// Comparison is purely lexicographic, which is correct for ISO 8601 date
-/// strings.  Both bounds are inclusive.  A `None` bound means unbounded.
-///
-/// # Examples
-///
-/// ```
-/// use inceptool_git_stats::git::date_in_range;
-///
-/// assert!( date_in_range("2024-06-15", None, None));
-/// assert!( date_in_range("2024-01-01", Some("2024-01-01"), None));
-/// assert!(!date_in_range("2023-12-31", Some("2024-01-01"), None));
-/// assert!( date_in_range("2024-12-31", None, Some("2024-12-31")));
-/// assert!(!date_in_range("2025-01-01", None, Some("2024-12-31")));
-/// assert!( date_in_range("2024-06-15", Some("2024-01-01"), Some("2024-12-31")));
-/// assert!(!date_in_range("2023-01-01", Some("2024-01-01"), Some("2024-12-31")));
-/// ```
-#[must_use]
-pub fn date_in_range(date: &str, since: Option<&str>, until: Option<&str>) -> bool {
-    if let Some(s) = since
-        && date < s
-    {
-        return false;
-    }
-
-    if let Some(u) = until
-        && date > u
-    {
-        return false;
-    }
-
-    true
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{collect_stats, date_in_range, days_to_ymd, format_time, parse_day};
+    use super::{collect_stats, local_time, parse_day};
 
     use crate::{args::Args, error::Error, testing::TestRepo};
 
+    use chrono::NaiveDate;
     use clap::Parser;
     use color_eyre::Result;
     use gix::date::ZonedDateTime;
@@ -659,14 +591,10 @@ mod tests {
         }
 
         #[rstest]
-        #[case("2024-01-15T23:30:00-05:00", "2024-01-15", 23)]
-        #[case("2024-01-16T00:30:00+09:00", "2024-01-16", 0)]
-        #[case("2024-01-15T10:45:00+05:45", "2024-01-15", 10)]
-        fn date_and_hour_are_local_to_the_author(
-            #[case] authored: &str,
-            #[case] date: &str,
-            #[case] hour: u8,
-        ) -> Result<()> {
+        #[case("2024-01-15T23:30:00-05:00")]
+        #[case("2024-01-16T00:30:00+09:00")]
+        #[case("2024-01-15T10:45:00+05:45")]
+        fn date_and_hour_are_local_to_the_author(#[case] authored: &str) -> Result<()> {
             let repo = TestRepo::new()?;
             repo.commit(authored)?;
             let mut args = Args::try_parse_from(["inceptool-git-stats"])?;
@@ -674,12 +602,13 @@ mod tests {
 
             let stats = collect_stats(&args)?;
 
+            // The offset is compared too: equal instants would not be enough.
             assert_eq!(
                 stats
                     .iter()
-                    .map(|s| (s.date.as_str(), s.hour))
+                    .map(|s| s.authored.to_rfc3339())
                     .collect::<Vec<_>>(),
-                [(date, hour)]
+                [authored]
             );
 
             Ok(())
@@ -894,7 +823,10 @@ mod tests {
         fn dates_resolve_to_a_day(#[case] input: &str, #[case] day: &str) -> Result<()> {
             let now: ZonedDateTime = NOW.parse()?;
 
-            assert_eq!(parse_day("--since", input, &now)?, day);
+            assert_eq!(
+                parse_day("--since", input, &now)?,
+                day.parse::<NaiveDate>()?
+            );
 
             Ok(())
         }
@@ -915,105 +847,31 @@ mod tests {
         }
     }
 
-    mod days_to_ymd {
+    mod local_time {
         use super::*;
 
         #[rstest]
-        #[case(0,     (1970, 1,  1))]
-        #[case(1,     (1970, 1,  2))]
-        #[case(365,   (1971, 1,  1))]
-        #[case(18628, (2021, 1,  1))]
-        fn known_dates(#[case] days: i32, #[case] expected: (i32, u32, u32)) {
-            assert_eq!(days_to_ymd(days), expected);
+        #[case::utc(0, "2024-01-15T23:30:00+00:00")]
+        #[case::east_into_the_next_day(3_600, "2024-01-16T00:30:00+01:00")]
+        #[case::west(-28_800, "2024-01-15T15:30:00-08:00")]
+        #[case::offset_of_a_whole_day_is_read_as_utc(86_400, "2024-01-15T23:30:00+00:00")]
+        fn is_wall_clock_time_at_the_offset(
+            #[case] offset: i32,
+            #[case] expected: &str,
+        ) -> Result<()> {
+            // 2024-01-15 23:30:00 UTC
+            let time = gix::date::Time::new(1_705_361_400, offset);
+
+            assert_eq!(local_time(time)?.to_rfc3339(), expected);
+
+            Ok(())
         }
 
         #[rstest]
-        fn epoch_minus_one() {
-            assert_eq!(days_to_ymd(-1), (1969, 12, 31));
-        }
-    }
+        fn instant_beyond_the_calendar_is_rejected() {
+            let result = local_time(gix::date::Time::new(i64::MAX, 0));
 
-    mod format_time {
-        use super::*;
-
-        #[rstest]
-        fn epoch() {
-            assert_eq!(format_time(0), ("1970-01-01".into(), 0u8));
-        }
-
-        #[rstest]
-        fn known_timestamp() {
-            // 2024-01-15 14:32:00 UTC → 1705328920
-            assert_eq!(format_time(1_705_328_920), ("2024-01-15".into(), 14u8));
-        }
-
-        #[rstest]
-        fn midnight_boundary() {
-            let (date, hour) = format_time(86399);
-            assert_eq!(date, "1970-01-01");
-            assert_eq!(hour, 23u8);
-        }
-
-        #[rstest]
-        fn before_the_epoch() {
-            assert_eq!(format_time(-1), ("1969-12-31".into(), 23u8));
-        }
-    }
-
-    mod date_in_range {
-        use super::*;
-
-        #[rstest]
-        fn no_bounds() {
-            assert!(date_in_range("2024-06-01", None, None));
-        }
-
-        #[rstest]
-        fn after_since() {
-            assert!(date_in_range("2024-06-01", Some("2024-01-01"), None));
-        }
-
-        #[rstest]
-        fn before_since_excluded() {
-            assert!(!date_in_range("2023-12-31", Some("2024-01-01"), None));
-        }
-
-        #[rstest]
-        fn on_since_boundary_included() {
-            assert!(date_in_range("2024-01-01", Some("2024-01-01"), None));
-        }
-
-        #[rstest]
-        fn before_until() {
-            assert!(date_in_range("2024-06-01", None, Some("2024-12-31")));
-        }
-
-        #[rstest]
-        fn after_until_excluded() {
-            assert!(!date_in_range("2025-01-01", None, Some("2024-12-31")));
-        }
-
-        #[rstest]
-        fn on_until_boundary_included() {
-            assert!(date_in_range("2024-12-31", None, Some("2024-12-31")));
-        }
-
-        #[rstest]
-        fn within_both_bounds() {
-            assert!(date_in_range(
-                "2024-06-15",
-                Some("2024-01-01"),
-                Some("2024-12-31")
-            ));
-        }
-
-        #[rstest]
-        fn outside_both_bounds() {
-            assert!(!date_in_range(
-                "2023-01-01",
-                Some("2024-01-01"),
-                Some("2024-12-31")
-            ));
+            assert!(result.is_err_and(|e| e.to_string().contains("out of range")));
         }
     }
 }

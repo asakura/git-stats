@@ -178,7 +178,7 @@ impl Renderer {
             let rs = if roll >= 0.0 { pos } else { neg };
             let cs = if cum_t >= 0 { pos } else { neg };
 
-            write!(out, "{dim}{:<12}{dim:#} ", row.date)?;
+            write!(out, "{dim}{:<12}{dim:#} ", row.date.to_string())?;
             write!(out, "{:>7} {:>8} {:>8} ", row.commits, row.ins, row.del)?;
             write!(out, "{ts}{tot:>+8}{ts:#} ")?;
             write!(
