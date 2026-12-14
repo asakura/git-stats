@@ -12,6 +12,9 @@ averages — rendered with Catppuccin colours.
 ```text
 USAGE: inceptool-git-stats [OPTIONS] [REVISION]
 
+ARGS:
+  [REVISION]          A revision or a range A..B [default: HEAD]
+
 OPTIONS:
   --since <DATE>      Limit to commits on or after DATE (ISO 8601 or git date)
   --until <DATE>      Limit to commits on or before DATE

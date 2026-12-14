@@ -46,6 +46,10 @@ pub enum GitError {
     #[error("could not parse revision '{0}'")]
     RevSpec(String),
 
+    /// A revision specifier of a kind that is not handled.
+    #[error("unsupported revision '{0}': give a single revision or a range A..B")]
+    UnsupportedRevSpec(String),
+
     /// An object turned out to be a different kind than expected (e.g. a blob
     /// where a commit was required).
     #[error("unexpected object kind: {0}")]
