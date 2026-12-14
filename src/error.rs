@@ -38,6 +38,15 @@ pub enum GitError {
     #[error("invalid --path '{}': give a path from the repository root, without '..'", .0.display())]
     PathFilter(std::path::PathBuf),
 
+    /// The value of `--since` or `--until` was not a date.
+    #[error("invalid {flag} date '{value}'")]
+    Date {
+        /// The option that was given the value.
+        flag: &'static str,
+        /// The value as given.
+        value: String,
+    },
+
     /// HEAD reference could not be resolved.
     #[error("could not resolve HEAD: {0}")]
     Head(gix::Error),
