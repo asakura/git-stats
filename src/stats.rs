@@ -522,8 +522,8 @@ pub mod analysis {
 
 #[cfg(test)]
 mod tests {
-    use super::analysis::{peak_hour_band, weekly_summary};
-    use super::{daily_rows, hour_distribution};
+    use super::analysis::{WeekRow, anomalous_days, peak_hour_band, weekly_summary};
+    use super::{DayRow, daily_rows, hour_distribution};
     use crate::{error::Error, git::CommitStat};
 
     use rstest::rstest;
@@ -542,48 +542,87 @@ mod tests {
         use super::*;
 
         #[rstest]
-        fn single_commit() -> Result<(), Error> {
-            let rows = daily_rows(&[make_stat("2024-01-15", 10, 120, 30, 5)])?;
-
-            assert_eq!(rows.len(), 1);
-
-            Ok(())
-        }
-
-        #[rstest]
-        fn two_commits_same_day_aggregated() -> Result<(), Error> {
+        fn one_day_fills_every_column() -> Result<(), Error> {
             let rows = daily_rows(&[
                 make_stat("2024-01-15", 9, 50, 10, 2),
                 make_stat("2024-01-15", 14, 70, 20, 3),
             ])?;
 
             assert_eq!(
-                rows.len(),
-                1,
-                "two commits on same day must aggregate to 1 row"
+                rows,
+                [DayRow {
+                    date: "2024-01-15".into(),
+                    commits: 2,
+                    ins: 120,
+                    del: 30,
+                    total: 90,
+                    files: 5,
+                    avg_lc: 75.0,    // (120 + 30) / 2
+                    churn_pct: 25.0, // 30 / 120 × 100
+                    roll7: 90.0,
+                    cum_ins: 120,
+                    cum_del: 30,
+                    cum_total: 90,
+                }]
             );
 
             Ok(())
         }
 
         #[rstest]
-        fn two_different_days_sorted() -> Result<(), Error> {
+        fn days_are_sorted_and_accumulate() -> Result<(), Error> {
             let rows = daily_rows(&[
-                make_stat("2024-01-16", 9, 50, 10, 2),
+                make_stat("2024-01-16", 9, 10, 50, 1),
                 make_stat("2024-01-15", 14, 70, 20, 3),
             ])?;
-            let dates: Vec<&str> = rows.iter().map(|r| r.date.as_str()).collect();
+            let running: Vec<_> = rows
+                .iter()
+                .map(|r| {
+                    (
+                        r.date.as_str(),
+                        r.total,
+                        r.roll7,
+                        r.cum_ins,
+                        r.cum_del,
+                        r.cum_total,
+                    )
+                })
+                .collect();
 
-            assert_eq!(dates, ["2024-01-15", "2024-01-16"]);
+            assert_eq!(
+                running,
+                [
+                    ("2024-01-15", 50, 50.0, 70, 20, 50),
+                    ("2024-01-16", -40, 5.0, 80, 70, 10),
+                ]
+            );
 
             Ok(())
         }
 
         #[rstest]
-        fn del_exceeds_ins_gives_negative_total() -> Result<(), Error> {
-            let rows = daily_rows(&[make_stat("2024-01-15", 10, 10, 50, 1)])?;
+        fn rolling_mean_covers_seven_active_days() -> Result<(), Error> {
+            // Eight active days adding 1, 2, … 8 lines.
+            let stats: Vec<_> = (1..=8)
+                .map(|day| make_stat(&format!("2024-01-{:02}", day * 3), 9, day, 0, 1))
+                .collect();
 
-            assert_eq!(rows.iter().map(|r| r.total).collect::<Vec<_>>(), [-40]);
+            let rows = daily_rows(&stats)?;
+
+            // (2 + 3 + … + 8) / 7
+            assert_eq!(rows.last().map(|r| r.roll7), Some(5.0));
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn churn_without_insertions_divides_by_one() -> Result<(), Error> {
+            let rows = daily_rows(&[make_stat("2024-01-15", 10, 0, 50, 1)])?;
+
+            assert_eq!(
+                rows.iter().map(|r| r.churn_pct).collect::<Vec<_>>(),
+                [5000.0]
+            );
 
             Ok(())
         }
@@ -638,6 +677,36 @@ mod tests {
         }
     }
 
+    mod anomalous_days {
+        use super::*;
+
+        #[rstest]
+        fn returns_the_outlying_day() -> Result<(), Error> {
+            let stats: Vec<_> = (1..=7)
+                .map(|day| {
+                    let ins = if day == 4 { 100 } else { 1 };
+                    make_stat(&format!("2024-01-{day:02}"), 9, ins, 0, 1)
+                })
+                .collect();
+
+            let days = anomalous_days(&daily_rows(&stats)?, 2.0)?;
+            let dates: Vec<&str> = days.iter().map(|r| r.date.as_str()).collect();
+
+            assert_eq!(dates, ["2024-01-04"]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn a_single_day_is_not_anomalous() -> Result<(), Error> {
+            let rows = daily_rows(&[make_stat("2024-01-15", 9, 100, 0, 1)])?;
+
+            assert_eq!(anomalous_days(&rows, 2.0)?, []);
+
+            Ok(())
+        }
+    }
+
     mod weekly_summary {
         use super::*;
 
@@ -646,14 +715,31 @@ mod tests {
             // Monday and Sunday of one week, then the next Monday.
             let rows = daily_rows(&[
                 make_stat("2024-01-15", 9, 1, 0, 1),
-                make_stat("2024-01-21", 9, 2, 0, 1),
+                make_stat("2024-01-21", 9, 2, 5, 1),
                 make_stat("2024-01-22", 9, 4, 0, 1),
             ])?;
 
-            let weeks = weekly_summary(&rows)?;
-            let inserted: Vec<u32> = weeks.iter().map(|w| w.ins).collect();
-
-            assert_eq!(inserted, [3, 4]);
+            assert_eq!(
+                weekly_summary(&rows)?,
+                [
+                    WeekRow {
+                        year: 2024,
+                        week: 3,
+                        commits: 2,
+                        ins: 3,
+                        del: 5,
+                        total: -2,
+                    },
+                    WeekRow {
+                        year: 2024,
+                        week: 4,
+                        commits: 1,
+                        ins: 4,
+                        del: 0,
+                        total: 4,
+                    },
+                ]
+            );
 
             Ok(())
         }
@@ -665,9 +751,12 @@ mod tests {
                 make_stat("2024-01-01", 9, 2, 0, 1),
             ])?;
 
-            let weeks = weekly_summary(&rows)?;
+            let weeks: Vec<_> = weekly_summary(&rows)?
+                .iter()
+                .map(|w| (w.year, w.week))
+                .collect();
 
-            assert_eq!(weeks.len(), 2);
+            assert_eq!(weeks, [(2023, 1), (2024, 1)]);
 
             Ok(())
         }
