@@ -1,4 +1,4 @@
-# dps-git-stats
+# inceptool-git-stats
 
 [![CI](https://github.com/asakura/git-stats/actions/workflows/ci.yml/badge.svg)](https://github.com/asakura/git-stats/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://asakura.github.io/git-stats/coverage.json)](https://asakura.github.io/git-stats/)
@@ -10,7 +10,7 @@ averages — rendered with Catppuccin colours.
 ## Usage
 
 ```text
-USAGE: dps-git-stats [OPTIONS] [REVISION]
+USAGE: inceptool-git-stats [OPTIONS] [REVISION]
 
 OPTIONS:
   --since <DATE>      Limit to commits on or after DATE (ISO 8601 or git date)
@@ -58,12 +58,12 @@ The peak 3-hour window is highlighted.
 cargo build --release
 ```
 
-The binary is written to `target/release/dps-git-stats`.
+The binary is written to `target/release/inceptool-git-stats`.
 
 With Nix:
 
 ```sh
-nix build            # native binary in result/bin/dps-git-stats
+nix build            # native binary in result/bin/inceptool-git-stats
 nix develop          # dev shell with the pinned toolchain and tools
 ```
 

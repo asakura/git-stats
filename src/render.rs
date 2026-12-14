@@ -5,8 +5,8 @@
 //! from [`crate::args::Args::flavour`].
 //!
 //! ```
-//! use dps_git_stats::render::Renderer;
-//! use dps_git_stats::args::Flavour;
+//! use inceptool_git_stats::render::Renderer;
+//! use inceptool_git_stats::args::Flavour;
 //!
 //! let renderer = Renderer::new(Flavour::Mocha);
 //! assert!(format!("{renderer:?}").contains("Renderer"));
@@ -67,8 +67,8 @@ impl Renderer {
     /// # Examples
     ///
     /// ```
-    /// use dps_git_stats::render::Renderer;
-    /// use dps_git_stats::args::Flavour;
+    /// use inceptool_git_stats::render::Renderer;
+    /// use inceptool_git_stats::args::Flavour;
     ///
     /// let r = Renderer::new(Flavour::Mocha);
     /// let _ = format!("{r:?}");
@@ -90,9 +90,9 @@ impl Renderer {
     /// # Examples
     ///
     /// ```
-    /// use dps_git_stats::render::Renderer;
-    /// use dps_git_stats::args::Flavour;
-    /// use dps_git_stats::stats::{build_frame, hour_distribution};
+    /// use inceptool_git_stats::render::Renderer;
+    /// use inceptool_git_stats::args::Flavour;
+    /// use inceptool_git_stats::stats::{build_frame, hour_distribution};
     ///
     /// let df   = build_frame(&[]).unwrap();
     /// let dist = hour_distribution(&[]);
@@ -128,8 +128,8 @@ impl Renderer {
     /// # Examples
     ///
     /// ```
-    /// use dps_git_stats::render::Renderer;
-    /// use dps_git_stats::args::Flavour;
+    /// use inceptool_git_stats::render::Renderer;
+    /// use inceptool_git_stats::args::Flavour;
     ///
     /// let mut buf = Vec::new();
     /// Renderer::new(Flavour::Mocha).render_no_data(&mut buf).unwrap();

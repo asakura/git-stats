@@ -5,11 +5,11 @@
 //! hour, line insertions, line deletions, and files changed.
 //!
 //! ```no_run
-//! use dps_git_stats::args::Args;
-//! use dps_git_stats::git::collect_stats;
+//! use inceptool_git_stats::args::Args;
+//! use inceptool_git_stats::git::collect_stats;
 //! use clap::Parser;
 //!
-//! let args = Args::try_parse_from(["dps-git-stats"]).unwrap();
+//! let args = Args::try_parse_from(["inceptool-git-stats"]).unwrap();
 //! let stats = collect_stats(&args).unwrap();
 //! assert!(stats.iter().all(|s| s.files_changed > 0 || s.insertions == 0));
 //! ```
@@ -35,7 +35,7 @@ const SECS_PER_HOUR: i64 = 3_600;
 /// # Examples
 ///
 /// ```
-/// use dps_git_stats::git::CommitStat;
+/// use inceptool_git_stats::git::CommitStat;
 ///
 /// let s = CommitStat {
 ///     date: "2024-06-01".into(),
@@ -74,11 +74,11 @@ pub struct CommitStat {
 /// # Examples
 ///
 /// ```no_run
-/// use dps_git_stats::args::Args;
-/// use dps_git_stats::git::collect_stats;
+/// use inceptool_git_stats::args::Args;
+/// use inceptool_git_stats::git::collect_stats;
 /// use clap::Parser;
 ///
-/// let args = Args::try_parse_from(["dps-git-stats", "--since", "2024-01-01"]).unwrap();
+/// let args = Args::try_parse_from(["inceptool-git-stats", "--since", "2024-01-01"]).unwrap();
 /// let stats = collect_stats(&args).unwrap();
 ///
 /// for s in &stats {
@@ -170,12 +170,12 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
 /// # Examples
 ///
 /// ```no_run
-/// use dps_git_stats::args::Args;
-/// use dps_git_stats::git::collect_stats;
+/// use inceptool_git_stats::args::Args;
+/// use inceptool_git_stats::git::collect_stats;
 /// use clap::Parser;
 ///
 /// // Using a branch name as the revision.
-/// let args = Args::try_parse_from(["dps-git-stats", "main"]).unwrap();
+/// let args = Args::try_parse_from(["inceptool-git-stats", "main"]).unwrap();
 /// let stats = collect_stats(&args).unwrap();
 /// ```
 fn resolve_tip(repo: &gix::Repository, args: &Args) -> Result<gix::ObjectId, Error> {
@@ -266,7 +266,7 @@ fn count_change_lines(
 /// # Examples
 ///
 /// ```
-/// use dps_git_stats::git::format_time;
+/// use inceptool_git_stats::git::format_time;
 ///
 /// assert_eq!(format_time(0), ("1970-01-01".into(), 0u8));
 /// assert_eq!(format_time(1_705_328_920), ("2024-01-15".into(), 14u8));
@@ -310,7 +310,7 @@ const fn days_to_ymd(z: i32) -> (i32, u32, u32) {
 /// # Examples
 ///
 /// ```
-/// use dps_git_stats::git::date_in_range;
+/// use inceptool_git_stats::git::date_in_range;
 ///
 /// assert!( date_in_range("2024-06-15", None, None));
 /// assert!( date_in_range("2024-01-01", Some("2024-01-01"), None));

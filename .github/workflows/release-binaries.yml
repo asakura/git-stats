@@ -22,9 +22,9 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
-            package: dps-git-stats-x86_64-linux-musl
+            package: inceptool-git-stats-x86_64-linux-musl
           - target: aarch64-unknown-linux-musl
-            package: dps-git-stats-aarch64-linux-musl
+            package: inceptool-git-stats-aarch64-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -38,9 +38,9 @@ jobs:
       - name: Package archive
         run: |
           set -euo pipefail
-          stage="dps-git-stats-${{ github.event.release.tag_name }}-${{ matrix.target }}"
+          stage="inceptool-git-stats-${{ github.event.release.tag_name }}-${{ matrix.target }}"
           mkdir "$stage"
-          cp result/bin/dps-git-stats "$stage/"
+          cp result/bin/inceptool-git-stats "$stage/"
           tar czf "$stage.tar.gz" "$stage"
           sha256sum "$stage.tar.gz" > "$stage.tar.gz.sha256"
 
@@ -49,6 +49,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.event.release.tag_name }}" \
-            dps-git-stats-*.tar.gz dps-git-stats-*.tar.gz.sha256 \
+            inceptool-git-stats-*.tar.gz inceptool-git-stats-*.tar.gz.sha256 \
             --repo "${{ github.repository }}" \
             --clobber
