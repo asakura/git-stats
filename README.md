@@ -16,8 +16,9 @@ ARGS:
   [REVISION]          A revision or a range A..B [default: HEAD]
 
 OPTIONS:
-  --since <DATE>      Limit to commits on or after DATE (ISO 8601 or git date)
-  --until <DATE>      Limit to commits on or before DATE
+  --since <DATE>      Limit to commits authored on or after DATE: 2024-01-31,
+                      an ISO 8601 timestamp, or e.g. "2 weeks ago"
+  --until <DATE>      Limit to commits authored on or before DATE
   --path  <PATH>      Restrict diff counts to this file or directory, from the
                       repository root
   --repo  <DIR>       Repository, or any directory inside it [default: .]

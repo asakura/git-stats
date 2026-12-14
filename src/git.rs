@@ -15,6 +15,7 @@
 //! ```
 
 use gix::bstr::ByteSlice;
+use gix::date::ZonedDateTime;
 use gix::diff::blob;
 use gix::object::tree::diff::ChangeDetached;
 use gix::revision::plumbing::Spec;
@@ -76,7 +77,8 @@ pub struct CommitStat {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Git`] if the repository cannot be opened, `args.path` is
+/// Returns [`Error::Git`] if the repository cannot be opened, `args.since` or
+/// `args.until` is not a date, `args.path` is
 /// absolute or contains `..`, the revision cannot be resolved, or the commit
 /// graph cannot be walked.
 ///
@@ -97,6 +99,19 @@ pub struct CommitStat {
 pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
     let repo = gix::discover(&args.repo).map_err(GitError::Open)?;
     let (tip, hidden) = resolve_revision(&repo, args)?;
+
+    // Resolve both bounds against the same instant.
+    let now = ZonedDateTime::now();
+    let since = args
+        .since
+        .as_deref()
+        .map(|input| parse_day("--since", input, &now))
+        .transpose()?;
+    let until = args
+        .until
+        .as_deref()
+        .map(|input| parse_day("--until", input, &now))
+        .transpose()?;
 
     // Convert the path filter once, outside the commit loop.
     let path_filter = args
@@ -135,7 +150,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
         // Shift by the author's UTC offset to get their wall-clock time.
         let (date, hour) = format_time(time.seconds + i64::from(time.offset));
 
-        if !date_in_range(&date, args.since.as_deref(), args.until.as_deref()) {
+        if !date_in_range(&date, since.as_deref(), until.as_deref()) {
             continue;
         }
 
@@ -221,6 +236,23 @@ fn peel_to_commit(repo: &gix::Repository, id: gix::ObjectId) -> Result<gix::Obje
         .peel_to_commit()
         .map_err(|e| GitError::ObjectKind(e.to_string()))?
         .id)
+}
+
+/// Turn the value of `--since` or `--until` into a `YYYY-MM-DD` day.
+///
+/// Relative forms are resolved against `now`; a timestamp with its own offset
+/// gives the day in that offset.
+///
+/// # Errors
+///
+/// Returns [`GitError::Date`] if `input` is not a date.
+fn parse_day(flag: &'static str, input: &str, now: &ZonedDateTime) -> Result<String, Error> {
+    let time = gix::date::parse(input, Some(now.clone())).map_err(|_| GitError::Date {
+        flag,
+        value: input.to_owned(),
+    })?;
+
+    Ok(format_time(time.seconds + i64::from(time.offset)).0)
 }
 
 /// Turn `--path` into the form tree diffs use: components from the repository
@@ -458,12 +490,13 @@ pub fn date_in_range(date: &str, since: Option<&str>, until: Option<&str>) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_stats, date_in_range, days_to_ymd, format_time};
+    use super::{collect_stats, date_in_range, days_to_ymd, format_time, parse_day};
 
     use crate::{args::Args, testing::TestRepo};
 
     use clap::Parser;
     use color_eyre::Result;
+    use gix::date::ZonedDateTime;
     use rstest::rstest;
 
     use std::fs;
@@ -696,6 +729,23 @@ mod tests {
         }
 
         #[rstest]
+        #[case("--since", "16 January 2024 00:00", 1)]
+        #[case("--until", "2024-1-15", 1)]
+        fn bounds_accept_dates_in_other_forms(
+            #[case] flag: &str,
+            #[case] value: &str,
+            #[case] kept: usize,
+        ) -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[flag, value])?.len(), kept);
+
+            Ok(())
+        }
+
+        #[rstest]
         fn annotated_tag_is_a_revision() -> Result<()> {
             let repo = TestRepo::new()?;
             repo.write("a.txt", "a\n")?;
@@ -757,6 +807,44 @@ mod tests {
             let result = collect(&repo, &[revision]);
 
             assert!(result.is_err_and(|e| e.to_string().contains("unsupported revision")));
+
+            Ok(())
+        }
+    }
+
+    mod parse_day {
+        use super::*;
+
+        /// A Saturday.
+        const NOW: &str = "2024-06-15T12:00:00+00:00[UTC]";
+
+        #[rstest]
+        #[case("2024-01-05", "2024-01-05")]
+        #[case("2024-03-01T23:30:00-05:00", "2024-03-01")]
+        #[case("yesterday", "2024-06-14")]
+        #[case("last friday", "2024-06-14")]
+        #[case("2 weeks ago", "2024-06-01")]
+        #[case("1 month ago", "2024-05-15")]
+        #[case("@0", "1970-01-01")]
+        fn dates_resolve_to_a_day(#[case] input: &str, #[case] day: &str) -> Result<()> {
+            let now: ZonedDateTime = NOW.parse()?;
+
+            assert_eq!(parse_day("--since", input, &now)?, day);
+
+            Ok(())
+        }
+
+        #[rstest]
+        #[case("")]
+        #[case("nonsense")]
+        #[case("2024-13-01")]
+        #[case("2024-02-30")]
+        fn other_input_is_rejected(#[case] input: &str) -> Result<()> {
+            let now: ZonedDateTime = NOW.parse()?;
+
+            let result = parse_day("--since", input, &now);
+
+            assert!(result.is_err_and(|e| e.to_string().contains("invalid --since date")));
 
             Ok(())
         }

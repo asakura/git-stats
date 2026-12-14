@@ -25,22 +25,22 @@ use clap::Parser;
 ///
 /// Prints a per-day activity table followed by an hour distribution chart.
 /// Merge commits are always excluded.
-///
-/// All options with dates accept any format that `git log` accepts, including
-/// ISO 8601 (`2024-01-01`) and relative expressions (`"1 month ago"`).
 #[derive(Debug, Parser)]
 #[command(author, version, about, long_about = None)]
 pub struct Args {
     /// Limit to commits on or after this date.
     ///
-    /// The value is compared lexicographically against the `YYYY-MM-DD`
-    /// author date of each commit, so any ISO-8601 date string works.
+    /// Accepts `2024-01-31`, ISO 8601 timestamps, `@<unix-seconds>` and
+    /// relative forms such as `yesterday`, `last friday` or `2 weeks ago`.
+    /// Words that are not understood are ignored in relative forms.  Only the
+    /// day is used, and it is compared with the author date of each commit
+    /// (`git log --since` uses the committer date).
     #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
 
     /// Limit to commits on or before this date.
     ///
-    /// Same format rules as `--since`.
+    /// Same forms as `--since`.  The whole day is included.
     #[arg(long, value_name = "DATE")]
     pub until: Option<String>,
 
