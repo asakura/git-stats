@@ -1,4 +1,4 @@
-# dps-git-stats
+# inceptool-git-stats
 
 Binary crate: per-day git commit statistics (gix + polars).
 

@@ -12,7 +12,7 @@ pr_labels = ["release"]
 # (GitHub's automatic zip/tarball) plus the binaries that
 # release-binaries.yml attaches on `release: published`.
 [[package]]
-name = "dps-git-stats"
+name = "inceptool-git-stats"
 git_tag_name = "v{{ version }}"
 git_release_name = "v{{ version }}"
 git_release_enable = true

@@ -1,4 +1,4 @@
-//! Command-line argument definitions for `dps-git-stats`.
+//! Command-line argument definitions for `inceptool-git-stats`.
 //!
 //! Parsed via [`clap`] with the derive API.  All fields map 1-to-1 to the
 //! original shell-script flags plus additional quality-of-life options.
@@ -6,11 +6,11 @@
 //! # Examples
 //!
 //! ```
-//! use dps_git_stats::args::Args;
+//! use inceptool_git_stats::args::Args;
 //! use clap::Parser;
 //!
 //! // Minimal invocation — no filters, current directory.
-//! let args = Args::try_parse_from(["dps-git-stats"]).unwrap();
+//! let args = Args::try_parse_from(["inceptool-git-stats"]).unwrap();
 //! assert!(args.since.is_none());
 //! assert!(args.until.is_none());
 //! assert!(args.path.is_none());
@@ -83,11 +83,11 @@ pub struct Args {
 /// # Examples
 ///
 /// ```
-/// use dps_git_stats::args::Flavour;
+/// use inceptool_git_stats::args::Flavour;
 /// use clap::Parser;
-/// use dps_git_stats::args::Args;
+/// use inceptool_git_stats::args::Args;
 ///
-/// let args = Args::try_parse_from(["dps-git-stats", "--flavour", "latte"]).unwrap();
+/// let args = Args::try_parse_from(["inceptool-git-stats", "--flavour", "latte"]).unwrap();
 /// assert_eq!(args.flavour, Flavour::Latte);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -109,7 +109,7 @@ impl From<Flavour> for catppuccin::Flavor {
     /// # Examples
     ///
     /// ```
-    /// use dps_git_stats::args::Flavour;
+    /// use inceptool_git_stats::args::Flavour;
     ///
     /// let palette = catppuccin::Flavor::from(Flavour::Mocha);
     /// assert_eq!(palette.name, catppuccin::FlavorName::Mocha);
@@ -136,7 +136,7 @@ mod tests {
 
         #[rstest]
         fn defaults() -> Result<(), &'static str> {
-            let args = Args::try_parse_from(["dps-git-stats"]).map_err(|_| "parse failed")?;
+            let args = Args::try_parse_from(["inceptool-git-stats"]).map_err(|_| "parse failed")?;
 
             assert!(args.since.is_none());
             assert!(args.until.is_none());
@@ -150,7 +150,7 @@ mod tests {
         #[rstest]
         fn since_and_until() -> Result<(), &'static str> {
             let args = Args::try_parse_from([
-                "dps-git-stats",
+                "inceptool-git-stats",
                 "--since",
                 "2024-01-01",
                 "--until",
@@ -166,8 +166,8 @@ mod tests {
 
         #[rstest]
         fn revision_positional() -> Result<(), &'static str> {
-            let args =
-                Args::try_parse_from(["dps-git-stats", "main"]).map_err(|_| "parse failed")?;
+            let args = Args::try_parse_from(["inceptool-git-stats", "main"])
+                .map_err(|_| "parse failed")?;
 
             assert_eq!(args.revision.as_deref(), Some("main"));
 
@@ -187,7 +187,7 @@ mod tests {
             #[case] name: &str,
             #[case] expected: Flavour,
         ) -> Result<(), &'static str> {
-            let args = Args::try_parse_from(["dps-git-stats", "--flavour", name])
+            let args = Args::try_parse_from(["inceptool-git-stats", "--flavour", name])
                 .map_err(|_| "parse failed")?;
 
             assert_eq!(args.flavour, expected);

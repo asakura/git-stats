@@ -1,5 +1,5 @@
 {
-  description = "dps-git-stats: per-day git commit statistics";
+  description = "inceptool-git-stats: per-day git commit statistics";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -39,11 +39,11 @@
 
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-        dps-git-stats = craneLib.buildPackage (
+        inceptool-git-stats = craneLib.buildPackage (
           commonArgs
           // {
             inherit cargoArtifacts;
-            pname = "dps-git-stats";
+            pname = "inceptool-git-stats";
             doCheck = false;
           }
         );
@@ -61,7 +61,7 @@
             targetEnvVar = pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] targetTriple);
             crossCC = "${crossPkgs.stdenv.cc.targetPrefix}cc";
             muslArgs = commonArgs // {
-              pname = "dps-git-stats";
+              pname = "inceptool-git-stats";
               doCheck = false;
               CARGO_BUILD_TARGET = targetTriple;
               "CARGO_TARGET_${targetEnvVar}_LINKER" = crossCC;
@@ -75,12 +75,12 @@
       in
       {
         packages = {
-          inherit dps-git-stats;
-          default = dps-git-stats;
+          inherit inceptool-git-stats;
+          default = inceptool-git-stats;
         }
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          dps-git-stats-x86_64-linux-musl = mkMuslPackage pkgs.pkgsCross.musl64 "x86_64-unknown-linux-musl";
-          dps-git-stats-aarch64-linux-musl = mkMuslPackage pkgs.pkgsCross.aarch64-multiplatform-musl "aarch64-unknown-linux-musl";
+          inceptool-git-stats-x86_64-linux-musl = mkMuslPackage pkgs.pkgsCross.musl64 "x86_64-unknown-linux-musl";
+          inceptool-git-stats-aarch64-linux-musl = mkMuslPackage pkgs.pkgsCross.aarch64-multiplatform-musl "aarch64-unknown-linux-musl";
         };
 
         checks = {
@@ -95,7 +95,7 @@
         };
 
         devShells.default = pkgs.mkShell {
-          inputsFrom = [ dps-git-stats ];
+          inputsFrom = [ inceptool-git-stats ];
           RUSTFLAGS = "";
           packages = with pkgs; [
             rustToolchain

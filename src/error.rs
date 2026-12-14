@@ -1,11 +1,11 @@
-//! Error hierarchy for the `dps-git-stats` binary.
+//! Error hierarchy for the `inceptool-git-stats` binary.
 //!
 //! All fallible operations surface one of the top-level variants of [`Error`].
 //! Each sub-domain owns a dedicated error type; git and stats errors are
 //! heap-allocated in the top-level enum so `Error` stays pointer-sized.
 //!
 //! ```
-//! use dps_git_stats::error::{Error, GitError};
+//! use inceptool_git_stats::error::{Error, GitError};
 //! let git_err = GitError::RevSpec("unknown ref 'typo'".into());
 //! let err: Error = git_err.into();
 //! assert!(err.to_string().starts_with("git:"));

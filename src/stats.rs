@@ -21,7 +21,7 @@
 //! | `cum_total` | Cumulative net delta                             |
 //!
 //! ```
-//! use dps_git_stats::stats::build_frame;
+//! use inceptool_git_stats::stats::build_frame;
 //! let df = build_frame(&[]).unwrap();
 //! assert_eq!(df.height(), 0);
 //! ```
@@ -65,8 +65,8 @@ const COLUMN_ORDER: &[&str] = [
 /// # Examples
 ///
 /// ```
-/// use dps_git_stats::git::CommitStat;
-/// use dps_git_stats::stats::build_frame;
+/// use inceptool_git_stats::git::CommitStat;
+/// use inceptool_git_stats::stats::build_frame;
 ///
 /// let stats = vec![CommitStat {
 ///     date: "2024-01-15".into(),
@@ -177,7 +177,7 @@ pub fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
 /// # Examples
 ///
 /// ```
-/// use dps_git_stats::stats::hour_distribution;
+/// use inceptool_git_stats::stats::hour_distribution;
 /// assert!(hour_distribution(&[]).is_empty());
 /// ```
 pub fn hour_distribution(stats: &[CommitStat]) -> Vec<(u32, u32)> {
@@ -281,7 +281,7 @@ pub mod analysis {
     ///
     /// ```
     /// use polars::prelude::DataFrame;
-    /// use dps_git_stats::stats::analysis::anomalous_days;
+    /// use inceptool_git_stats::stats::analysis::anomalous_days;
     ///
     /// let df = DataFrame::default();
     /// assert_eq!(anomalous_days(&df, 2.0).unwrap().height(), 0);
@@ -322,7 +322,7 @@ pub mod analysis {
     ///
     /// ```
     /// use polars::prelude::DataFrame;
-    /// use dps_git_stats::stats::analysis::weekly_summary;
+    /// use inceptool_git_stats::stats::analysis::weekly_summary;
     ///
     /// assert_eq!(weekly_summary(&DataFrame::default()).unwrap().height(), 0);
     /// ```
@@ -355,7 +355,7 @@ pub mod analysis {
     /// # Examples
     ///
     /// ```
-    /// use dps_git_stats::stats::analysis::peak_hour_band;
+    /// use inceptool_git_stats::stats::analysis::peak_hour_band;
     ///
     /// assert_eq!(peak_hour_band(&[]), None);
     ///
