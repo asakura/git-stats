@@ -324,7 +324,7 @@ pub mod analysis {
             .map_err(|e| Error::Stats(StatsError::Polars(e).into()))
     }
 
-    /// Compute weekly productivity summary grouped by ISO week number.
+    /// Compute weekly productivity summary grouped by ISO year and week.
     ///
     /// # Errors
     ///
@@ -348,17 +348,22 @@ pub mod analysis {
             ..StrptimeOptions::default()
         };
 
+        let date = col("date").str().to_date(format);
+
         df.clone()
             .lazy()
-            .with_column(col("date").str().to_date(format).dt().week().alias("week"))
-            .group_by([col("week")])
+            .with_columns([
+                date.clone().dt().iso_year().alias("year"),
+                date.dt().week().alias("week"),
+            ])
+            .group_by([col("year"), col("week")])
             .agg([
                 col("commits").sum(),
                 col("ins").sum(),
                 col("del").sum(),
                 col("total").sum(),
             ])
-            .sort(["week"], SortMultipleOptions::default())
+            .sort(["year", "week"], SortMultipleOptions::default())
             .collect()
             .map_err(|e| Error::Stats(StatsError::Polars(e).into()))
     }
@@ -590,6 +595,20 @@ mod tests {
                 .collect();
 
             assert_eq!(inserted, [Some(3), Some(4)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn same_week_number_in_different_years_stays_apart() -> Result<(), Error> {
+            let df = build_frame(&[
+                make_stat("2023-01-02", 9, 1, 0, 1),
+                make_stat("2024-01-01", 9, 2, 0, 1),
+            ])?;
+
+            let weeks = weekly_summary(&df)?;
+
+            assert_eq!(weeks.height(), 2);
 
             Ok(())
         }
