@@ -180,6 +180,7 @@ pub fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
 /// use inceptool_git_stats::stats::hour_distribution;
 /// assert!(hour_distribution(&[]).is_empty());
 /// ```
+#[must_use]
 pub fn hour_distribution(stats: &[CommitStat]) -> Vec<(u32, u32)> {
     let mut slots = [0u32; 24];
 
@@ -199,6 +200,17 @@ pub fn hour_distribution(stats: &[CommitStat]) -> Vec<(u32, u32)> {
 ///
 /// Hours outside `0..24` are silently ignored.  Used by both
 /// [`analysis::peak_hour_band`] and [`crate::render`].
+///
+/// # Examples
+///
+/// ```
+/// use inceptool_git_stats::stats::hours_to_slots;
+///
+/// let slots = hours_to_slots(&[(10, 5), (24, 1)]);
+/// assert_eq!(slots[10], 5);
+/// assert_eq!(slots.iter().sum::<u32>(), 5);
+/// ```
+#[must_use]
 pub fn hours_to_slots(dist: &[(u32, u32)]) -> [u32; 24] {
     let mut slots = [0u32; 24];
 
