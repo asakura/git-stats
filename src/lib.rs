@@ -28,3 +28,6 @@ pub mod error;
 pub mod git;
 pub mod render;
 pub mod stats;
+
+#[cfg(test)]
+mod testing;
