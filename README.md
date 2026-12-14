@@ -5,7 +5,8 @@
 [![cargo-deny](https://img.shields.io/endpoint?url=https://asakura.github.io/git-stats/cargo-deny.json)](https://asakura.github.io/git-stats/)
 
 Per-day git commit statistics: insertions, deletions, churn, and rolling
-averages — rendered with Catppuccin colours.
+averages — rendered with Catppuccin colours. The colours are 24-bit when
+`COLORTERM` is `truecolor` or `24bit`, else the nearest of the 16 ANSI colours.
 
 ## Usage
 
