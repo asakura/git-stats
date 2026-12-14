@@ -17,7 +17,7 @@ OPTIONS:
   --until <DATE>      Limit to commits on or before DATE
   --path  <PATH>      Restrict diff counts to this file or directory, from the
                       repository root
-  --repo  <DIR>       Repository path [default: .]
+  --repo  <DIR>       Repository, or any directory inside it [default: .]
   --flavour <NAME>    latte | frappe | macchiato | mocha  [default: mocha]
   -h, --help
   -V, --version
