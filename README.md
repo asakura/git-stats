@@ -8,6 +8,18 @@ Per-day git commit statistics: insertions, deletions, churn, and rolling
 averages — rendered with Catppuccin colours. The colours are 24-bit when
 `COLORTERM` is `truecolor` or `24bit`, else the nearest of the 16 ANSI colours.
 
+## Installation
+
+```sh
+cargo install inceptool-git-stats
+```
+
+Each [release](https://github.com/asakura/git-stats/releases) also has static
+Linux binaries for x86_64 and aarch64.
+
+The crate was published as `dps-git-stats` before 1.0.0. Remove that one with
+`cargo uninstall dps-git-stats`.
+
 ## Usage
 
 ```text
@@ -28,13 +40,27 @@ OPTIONS:
   -V, --version
 ```
 
+## What is counted
+
+The numbers follow `git log --no-merges --numstat`:
+
+- Merge commits are left out.
+- A binary file is a changed file with no lines. `.gitattributes` is not
+  consulted.
+- A submodule update is one line removed and one added.
+- A renamed file counts only the lines that changed. With `--path`, moving a
+  file into the path adds its lines and moving it out deletes them.
+
+Days are the author's local date. `--since` and `--until` compare with that date
+too, while `git log` compares them with the committer date.
+
 ## Output
 
 ### Per-day table
 
 | column    | description                                                   |
 |-----------|---------------------------------------------------------------|
-| date      | Calendar date (YYYY-MM-DD)                                    |
+| date      | Author's local date (YYYY-MM-DD)                              |
 | commits   | Non-merge commit count                                        |
 | +lines    | Lines inserted                                                |
 | -lines    | Lines deleted                                                 |

@@ -73,8 +73,9 @@ pub struct Args {
 
     /// Catppuccin colour flavour for terminal output.
     ///
-    /// All four Catppuccin flavours are supported.  On non-TTY outputs (pipes,
-    /// redirects) ANSI codes are automatically stripped by [`anstream`].
+    /// Colours are 24-bit when `COLORTERM` is `truecolor` or `24bit`, else the
+    /// nearest of the 16 ANSI colours.  They are left out when the output is a
+    /// pipe or a file.
     #[arg(long, value_name = "FLAVOUR", default_value = "mocha")]
     pub flavour: Flavour,
 }
