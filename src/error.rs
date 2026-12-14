@@ -47,6 +47,10 @@ pub enum GitError {
         value: String,
     },
 
+    /// A commit or date option named an instant no calendar date exists for.
+    #[error("timestamp {0} is out of range")]
+    Timestamp(i64),
+
     /// HEAD reference could not be resolved.
     #[error("could not resolve HEAD: {0}")]
     Head(gix::Error),

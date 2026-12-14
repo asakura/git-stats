@@ -101,6 +101,8 @@ submodule. Each submodule only re-imports via `use super::*;`.
 
 ## Crate-specific notes
 
+- Never compute dates or times by hand. Use `chrono`, which Polars takes
+  directly; `gix` timestamps are converted once, in `git::local_time`.
 - The crate has a library (`src/lib.rs`) and a thin binary (`src/main.rs`).
   Logic belongs in the library so that doc examples and tests reach it.
 - `std::process::exit` is denied by the `exit` clippy lint; use

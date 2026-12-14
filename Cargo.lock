@@ -2118,6 +2118,7 @@ dependencies = [
  "anstyle",
  "anstyle-query",
  "catppuccin",
+ "chrono",
  "clap",
  "color-eyre",
  "gix",
