@@ -136,7 +136,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
             .find_object(info.id)
             .map_err(GitError::Object)?
             .try_into_commit()
-            .map_err(|e| GitError::ObjectKind(e.to_string()))?;
+            .map_err(GitError::ObjectKind)?;
 
         // Collect parent IDs in one pass to avoid decoding the commit twice.
         let parent_ids: Vec<gix::ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
@@ -154,7 +154,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
             continue;
         }
 
-        let new_tree = commit.tree().map_err(|e| GitError::Tree(e.to_string()))?;
+        let new_tree = commit.tree().map_err(GitError::Tree)?;
 
         let old_tree = parent_ids
             .first()
@@ -164,16 +164,16 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
                     .find_object(pid)
                     .map_err(GitError::Object)?
                     .try_into_commit()
-                    .map_err(|e| GitError::ObjectKind(e.to_string()))?
+                    .map_err(GitError::ObjectKind)?
                     .tree()
-                    .map_err(|e| GitError::Tree(e.to_string()))?;
+                    .map_err(GitError::Tree)?;
                 Ok(tree)
             })
             .transpose()?;
 
         let changes = repo
             .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
-            .map_err(|e| GitError::TreeDiff(e.to_string()))?;
+            .map_err(GitError::TreeDiff)?;
 
         let (files_changed, insertions, deletions) = count_changes(&repo, &changes, &path_filter)?;
 
@@ -213,7 +213,7 @@ fn resolve_revision(
 
     let spec = repo
         .rev_parse(rev.as_str())
-        .map_err(|e| GitError::RevSpec(e.to_string()))?
+        .map_err(GitError::RevSpec)?
         .detach();
 
     match spec {
@@ -234,7 +234,7 @@ fn peel_to_commit(repo: &gix::Repository, id: gix::ObjectId) -> Result<gix::Obje
         .find_object(id)
         .map_err(GitError::Object)?
         .peel_to_commit()
-        .map_err(|e| GitError::ObjectKind(e.to_string()))?
+        .map_err(GitError::ObjectKind)?
         .id)
 }
 
@@ -492,14 +492,14 @@ pub fn date_in_range(date: &str, since: Option<&str>, until: Option<&str>) -> bo
 mod tests {
     use super::{collect_stats, date_in_range, days_to_ymd, format_time, parse_day};
 
-    use crate::{args::Args, testing::TestRepo};
+    use crate::{args::Args, error::Error, testing::TestRepo};
 
     use clap::Parser;
     use color_eyre::Result;
     use gix::date::ZonedDateTime;
     use rstest::rstest;
 
-    use std::fs;
+    use std::{error::Error as _, fs};
 
     /// `(files_changed, insertions, deletions)` per commit, newest first.
     fn collect(repo: &TestRepo, extra: &[&str]) -> Result<Vec<(u32, u32, u32)>> {
@@ -514,6 +514,21 @@ mod tests {
 
     mod collect_stats {
         use super::*;
+
+        #[rstest]
+        fn unknown_revision_keeps_its_cause() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            let mut args = Args::try_parse_from(["inceptool-git-stats", "no-such-branch"])?;
+            args.repo = repo.path().to_path_buf();
+
+            assert!(matches!(
+                collect_stats(&args),
+                Err(Error::Git(e)) if e.source().is_some()
+            ));
+
+            Ok(())
+        }
 
         #[rstest]
         fn root_commit_counts_every_line_as_added() -> Result<()> {
