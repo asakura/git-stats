@@ -1,38 +1,43 @@
-//! Error hierarchy for the `inceptool-git-stats` binary.
+//! Error hierarchy of the `inceptool-git-stats` library.
 //!
 //! All fallible operations surface one of the top-level variants of [`Error`].
 //! Each sub-domain owns a dedicated error type; git and stats errors are
 //! heap-allocated in the top-level enum so `Error` stays pointer-sized.
 //!
+//! A message names only its own layer. The cause is reached through
+//! [`std::error::Error::source`].
+//!
 //! ```
 //! use inceptool_git_stats::error::{Error, GitError};
-//! let git_err = GitError::PathFilter("../elsewhere".into());
-//! let err: Error = git_err.into();
-//! assert!(err.to_string().starts_with("git:"));
+//! use std::error::Error as _;
+//!
+//! let err = Error::from(GitError::Timestamp(0));
+//! assert_eq!(err.to_string(), "git");
+//! assert_eq!(err.source().unwrap().to_string(), "timestamp 0 is out of range");
 //! ```
 
 /// Repository-layer errors produced by [`crate::git`].
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     /// `gix` failed to open the repository.
-    #[error("failed to open repository: {0}")]
-    Open(gix::Error),
+    #[error("failed to open repository")]
+    Open(#[source] gix::Error),
 
     /// Setting up the revision walk failed.
-    #[error("revision walk setup failed: {0}")]
-    Walk(gix::Error),
+    #[error("revision walk setup failed")]
+    Walk(#[source] gix::Error),
 
     /// Iterating commits during the revision walk failed.
-    #[error("commit iteration failed: {0}")]
-    WalkIter(gix::Error),
+    #[error("commit iteration failed")]
+    WalkIter(#[source] gix::Error),
 
     /// Reading a single object from the ODB failed.
-    #[error("failed to read object: {0}")]
-    Object(gix::Error),
+    #[error("failed to read object")]
+    Object(#[source] gix::Error),
 
     /// Decoding a commit's fields (author, tree id, …) failed.
-    #[error("failed to decode commit: {0}")]
-    Decode(gix::Error),
+    #[error("failed to decode commit")]
+    Decode(#[source] gix::Error),
 
     /// The `--path` filter was not relative to the repository root.
     #[error("invalid --path '{}': give a path from the repository root, without '..'", .0.display())]
@@ -52,11 +57,11 @@ pub enum GitError {
     Timestamp(i64),
 
     /// HEAD reference could not be resolved.
-    #[error("could not resolve HEAD: {0}")]
-    Head(gix::Error),
+    #[error("could not resolve HEAD")]
+    Head(#[source] gix::Error),
 
     /// A revision specifier could not be parsed.
-    #[error("could not parse revision: {0}")]
+    #[error("could not parse revision")]
     RevSpec(#[source] gix::Error),
 
     /// A revision specifier of a kind that is not handled.
@@ -65,15 +70,15 @@ pub enum GitError {
 
     /// An object turned out to be a different kind than expected (e.g. a blob
     /// where a commit was required).
-    #[error("unexpected object kind: {0}")]
+    #[error("unexpected object kind")]
     ObjectKind(#[source] gix::Error),
 
     /// Computing the diff between two trees failed.
-    #[error("tree diff failed: {0}")]
+    #[error("tree diff failed")]
     TreeDiff(#[source] gix::Error),
 
     /// Accessing a commit's tree object failed.
-    #[error("could not read commit tree: {0}")]
+    #[error("could not read commit tree")]
     Tree(#[source] gix::Error),
 }
 
@@ -81,7 +86,7 @@ pub enum GitError {
 #[derive(Debug, thiserror::Error)]
 pub enum StatsError {
     /// Polars returned an unexpected error.
-    #[error("polars error: {0}")]
+    #[error("polars error")]
     Polars(#[from] polars::error::PolarsError),
 
     /// The data frame was missing an expected column.
@@ -89,23 +94,23 @@ pub enum StatsError {
     MissingColumn(String),
 }
 
-/// Top-level error type for the binary.
+/// Top-level error type of the library.
 ///
 /// Git and stats errors are heap-allocated so `Error` stays pointer-sized.
 /// IO errors are stored directly — `std::io::Error` is already pointer-sized.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A git operation failed.
-    #[error("git: {0}")]
-    Git(Box<GitError>),
+    #[error("git")]
+    Git(#[source] Box<GitError>),
 
     /// A statistics computation failed.
-    #[error("stats: {0}")]
-    Stats(Box<StatsError>),
+    #[error("stats")]
+    Stats(#[source] Box<StatsError>),
 
     /// An IO error occurred while writing output.
-    #[error("io: {0}")]
-    Render(std::io::Error),
+    #[error("io")]
+    Render(#[source] std::io::Error),
 }
 
 impl Error {
