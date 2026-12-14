@@ -104,6 +104,25 @@ pub enum Error {
     Render(std::io::Error),
 }
 
+impl Error {
+    /// Whether writing the output failed because the reader closed the pipe,
+    /// as `head` does once it has read enough.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use inceptool_git_stats::error::Error;
+    /// use std::io::{self, ErrorKind};
+    ///
+    /// let err = Error::from(io::Error::from(ErrorKind::BrokenPipe));
+    /// assert!(err.is_broken_pipe());
+    /// ```
+    #[must_use]
+    pub fn is_broken_pipe(&self) -> bool {
+        matches!(self, Self::Render(e) if e.kind() == std::io::ErrorKind::BrokenPipe)
+    }
+}
+
 impl From<GitError> for Error {
     fn from(e: GitError) -> Self {
         Self::Git(Box::new(e))
@@ -119,5 +138,27 @@ impl From<StatsError> for Error {
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::Render(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    use rstest::rstest;
+
+    use std::io::ErrorKind;
+
+    mod is_broken_pipe {
+        use super::*;
+
+        #[rstest]
+        #[case::closed_reader(ErrorKind::BrokenPipe, true)]
+        #[case::other_io_error(ErrorKind::PermissionDenied, false)]
+        fn only_for_a_closed_pipe(#[case] kind: ErrorKind, #[case] expected: bool) {
+            let err = Error::from(std::io::Error::from(kind));
+
+            assert_eq!(err.is_broken_pipe(), expected);
+        }
     }
 }

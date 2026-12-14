@@ -16,6 +16,8 @@ use std::{io::Write as _, process::ExitCode};
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
+        // The reader has all it wanted, e.g. `inceptool-git-stats | head`.
+        Err(e) if e.is_broken_pipe() => ExitCode::SUCCESS,
         Err(e) => {
             let mut stderr = anstream::stderr();
             let _ = writeln!(stderr, "error: {e}");
