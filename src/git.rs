@@ -69,8 +69,8 @@ pub struct CommitStat {
 ///
 /// Merge commits (more than one parent) are skipped.  If `args.revision` is
 /// set the walk starts from that rev-spec; otherwise it starts from `HEAD`.
-/// If `args.path` is set only file changes at or under that path are counted;
-/// it is relative to the repository root.
+/// If `args.path` is set only file changes at or under that path are counted,
+/// and commits with none are left out; it is relative to the repository root.
 ///
 /// # Errors
 ///
@@ -158,6 +158,10 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
             .map_err(|e| GitError::TreeDiff(e.to_string()))?;
 
         let (files_changed, insertions, deletions) = count_changes(&repo, &changes, &path_filter)?;
+
+        if !path_filter.is_empty() && files_changed == 0 {
+            continue;
+        }
 
         stats.push(CommitStat {
             date,
@@ -609,6 +613,27 @@ mod tests {
             let repo = two_directories()?;
 
             assert_eq!(collect(&repo, &["--path", path])?, [expected]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn commit_without_a_change_under_path_is_omitted() -> Result<()> {
+            let repo = two_directories()?;
+            repo.write("src-old/b.txt", "b\n")?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &["--path", "src"])?, [(1, 1, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn empty_commit_is_kept_without_path() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &[])?, [(0, 0, 0)]);
 
             Ok(())
         }
