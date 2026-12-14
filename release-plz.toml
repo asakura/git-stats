@@ -2,6 +2,8 @@
 [workspace]
 changelog_config = "cliff.toml"
 changelog_update = true
+# Releases are paused while the crate is renamed and fixed; removed for 1.0.0.
+release = false
 git_release_enable = false
 git_tag_enable = false
 pr_labels = ["release"]
