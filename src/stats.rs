@@ -1,11 +1,13 @@
 //! Statistics computation via [`polars`].
 //!
-//! Takes raw per-commit data from [`crate::git`] and produces one [`DayRow`]
-//! per active day, sorted by date.  Polars stays inside this module.
+//! Takes a stream of per-commit data from [`crate::git`] and produces one
+//! [`DayRow`] per active day, sorted by date.  Commits are handed to Polars in
+//! batches and folded into the daily totals, so memory grows with the number of
+//! days, not commits.  Polars stays inside this module.
 //!
 //! ```
-//! use inceptool_git_stats::stats::daily_rows;
-//! assert!(daily_rows(&[]).unwrap().is_empty());
+//! use inceptool_git_stats::stats::summarize;
+//! assert!(summarize([]).unwrap().days.is_empty());
 //! ```
 
 // polars re-exports a web of interconnected traits (.lazy(), Series::new, …);
@@ -16,7 +18,10 @@ use polars::prelude::*;
 use crate::error::{Error, StatsError};
 use crate::git::CommitStat;
 
-/// Rolling-window width used by [`build_frame`] and documented in the `roll7` column.
+/// Commits buffered before they are folded into the daily totals.
+const BATCH_ROWS: usize = 1_024;
+
+/// Rolling-window width used by [`derive_columns`] and documented in the `roll7` column.
 const ROLLING_WINDOW_DAYS: usize = 7;
 
 /// Peak-hour window width shared with [`crate::render`].
@@ -47,16 +52,16 @@ macro_rules! get_col {
 ///
 /// ```
 /// use inceptool_git_stats::git::CommitStat;
-/// use inceptool_git_stats::stats::daily_rows;
+/// use inceptool_git_stats::stats::summarize;
 ///
-/// let rows = daily_rows(&[CommitStat {
+/// let summary = summarize([Ok(CommitStat {
 ///     authored: "2024-01-15T10:00:00+00:00".parse().unwrap(),
 ///     insertions: 120,
 ///     deletions: 30,
 ///     files_changed: 5,
-/// }])
+/// })])
 /// .unwrap();
-/// assert_eq!(rows[0].total, 90); // 120 - 30
+/// assert_eq!(summary.days[0].total, 90); // 120 - 30
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DayRow {
@@ -86,33 +91,150 @@ pub struct DayRow {
     pub cum_total: i64,
 }
 
-/// Aggregate raw commit statistics into one [`DayRow`] per day, oldest first.
+/// Everything the report needs from the commits.
+///
+/// # Examples
+///
+/// ```
+/// use inceptool_git_stats::stats::Summary;
+///
+/// assert!(Summary::default().days.is_empty());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary {
+    /// One row per active day, oldest first.
+    pub days: Vec<DayRow>,
+    /// `(hour, commit count)` for the hours with commits, by hour.
+    pub hours: Vec<(u32, u32)>,
+}
+
+/// Aggregate a stream of commits into a [`Summary`].
+///
+/// The stream is consumed once and is not collected first.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Stats`] on any Polars error.
+/// Returns the first error of the stream, without reading past it, or
+/// [`Error::Stats`] on any Polars error.
 ///
 /// # Examples
 ///
 /// ```
 /// use inceptool_git_stats::git::CommitStat;
-/// use inceptool_git_stats::stats::daily_rows;
+/// use inceptool_git_stats::stats::summarize;
 ///
-/// let stats = vec![CommitStat {
+/// let commit = CommitStat {
 ///     authored: "2024-01-15T10:00:00+00:00".parse().unwrap(),
 ///     insertions: 120,
 ///     deletions: 30,
 ///     files_changed: 5,
-/// }];
-/// let rows = daily_rows(&stats).unwrap();
-/// assert_eq!(rows.len(), 1);
+/// };
+/// let summary = summarize([Ok(commit)]).unwrap();
+/// assert_eq!(summary.days.len(), 1);
+/// assert_eq!(summary.hours, [(10, 1)]);
 /// ```
-pub fn daily_rows(stats: &[CommitStat]) -> Result<Vec<DayRow>, Error> {
-    if stats.is_empty() {
-        return Ok(Vec::new());
+pub fn summarize(
+    commits: impl IntoIterator<Item = Result<CommitStat, Error>>,
+) -> Result<Summary, Error> {
+    let mut slots = [0u32; 24];
+    let mut batch = Batch::default();
+    let mut totals = None;
+
+    for commit in commits {
+        let commit = commit?;
+        slots[commit.authored.hour() as usize] += 1;
+        batch.push(&commit);
+
+        if batch.len() == BATCH_ROWS {
+            totals = Some(add_batch(totals, std::mem::take(&mut batch))?);
+        }
     }
 
-    let df = build_frame(stats)?;
+    if batch.len() > 0 {
+        totals = Some(add_batch(totals, batch)?);
+    }
+
+    let hours = slots
+        .into_iter()
+        .enumerate()
+        .filter(|(_, count)| *count > 0)
+        .map(|(hour, count)| (hour as u32, count))
+        .collect();
+    let days = totals.map_or_else(|| Ok(Vec::new()), |totals| day_rows(&totals))?;
+
+    Ok(Summary { days, hours })
+}
+
+/// Commits waiting to be handed to Polars, column by column.
+#[derive(Debug, Default)]
+struct Batch {
+    dates: Vec<NaiveDate>,
+    ins: Vec<u32>,
+    del: Vec<u32>,
+    files: Vec<u32>,
+}
+
+impl Batch {
+    fn push(&mut self, commit: &CommitStat) {
+        self.dates.push(commit.authored.date_naive());
+        self.ins.push(commit.insertions);
+        self.del.push(commit.deletions);
+        self.files.push(commit.files_changed);
+    }
+
+    const fn len(&self) -> usize {
+        self.dates.len()
+    }
+
+    /// One row per commit, in the column layout of the daily totals.
+    fn into_frame(self) -> Result<DataFrame, Error> {
+        let commits = vec![1_u32; self.len()];
+        let mut frame = df!(
+            "ins"     => &self.ins,
+            "del"     => &self.del,
+            "files"   => &self.files,
+            "commits" => &commits,
+        )
+        .map_err(StatsError::Polars)?;
+        frame
+            .with_column(date_column(self.dates.into_iter()))
+            .map_err(StatsError::Polars)?;
+
+        Ok(frame)
+    }
+}
+
+/// Fold `batch` into the per-day `totals`, sorted by date.
+fn add_batch(totals: Option<DataFrame>, batch: Batch) -> Result<DataFrame, Error> {
+    let mut rows = batch.into_frame()?;
+
+    if let Some(totals) = totals {
+        // Same columns, but the totals have the date first.
+        let columns = totals.get_column_names_owned();
+        rows = totals
+            .vstack(&rows.select(columns).map_err(StatsError::Polars)?)
+            .map_err(StatsError::Polars)?;
+    }
+
+    let by_day = rows
+        .lazy()
+        .group_by([col("date")])
+        .agg([
+            col("ins").sum(),
+            col("del").sum(),
+            col("files").sum(),
+            col("commits").sum(),
+        ])
+        .sort(["date"], SortMultipleOptions::default())
+        .collect()
+        .map_err(StatsError::Polars)?;
+
+    Ok(by_day)
+}
+
+/// Turn the per-day totals into rows.
+fn day_rows(totals: &DataFrame) -> Result<Vec<DayRow>, Error> {
+    let df = derive_columns(totals.clone())?;
 
     let dates = get_date_col(&df, "date")?;
     let commits = get_col!(df, "commits", UInt32, u32, u32)?;
@@ -147,46 +269,8 @@ pub fn daily_rows(stats: &[CommitStat]) -> Result<Vec<DayRow>, Error> {
         .collect())
 }
 
-/// Build the per-day aggregated [`DataFrame`] from raw commit statistics.
-///
-/// `stats` must not be empty.
-fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
-    // Single pass over stats to build the four input columns.
-    let capacity = stats.len();
-    let mut ins = Vec::<u32>::with_capacity(capacity);
-    let mut del = Vec::<u32>::with_capacity(capacity);
-    let mut files = Vec::<u32>::with_capacity(capacity);
-
-    for s in stats {
-        ins.push(s.insertions);
-        del.push(s.deletions);
-        files.push(s.files_changed);
-    }
-
-    let mut raw = df!(
-        "ins"   => &ins,
-        "del"   => &del,
-        "files" => &files,
-    )
-    .map_err(StatsError::Polars)?;
-    let dates = stats.iter().map(|s| s.authored.date_naive());
-    raw.with_column(date_column(dates))
-        .map_err(StatsError::Polars)?;
-
-    // Aggregate by date.
-    let by_day = raw
-        .lazy()
-        .group_by([col("date")])
-        .agg([
-            col("ins").sum().alias("ins"),
-            col("del").sum().alias("del"),
-            col("files").sum().alias("files"),
-            col("ins").count().alias("commits"),
-        ])
-        .sort(["date"], SortMultipleOptions::default())
-        .collect()
-        .map_err(StatsError::Polars)?;
-
+/// Add the derived and cumulative columns to the per-day totals.
+fn derive_columns(by_day: DataFrame) -> Result<DataFrame, Error> {
     // Derived columns — cast to Int64 before subtraction to avoid u32 underflow.
     let with_derived = by_day
         .lazy()
@@ -232,33 +316,6 @@ fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
         .map_err(StatsError::Polars)?;
 
     Ok(with_cum)
-}
-
-/// Build per-hour commit counts as `Vec<(hour, count)>` sorted by hour.
-///
-/// Uses a simple 24-slot counter — no Polars involved.  Only hours with at
-/// least one commit are included in the result.
-///
-/// # Examples
-///
-/// ```
-/// use inceptool_git_stats::stats::hour_distribution;
-/// assert!(hour_distribution(&[]).is_empty());
-/// ```
-#[must_use]
-pub fn hour_distribution(stats: &[CommitStat]) -> Vec<(u32, u32)> {
-    let mut slots = [0u32; 24];
-
-    for s in stats {
-        slots[s.authored.hour() as usize] += 1;
-    }
-
-    slots
-        .into_iter()
-        .enumerate()
-        .filter(|(_, c)| *c > 0)
-        .map(|(h, c)| (h as u32, c))
-        .collect()
 }
 
 /// Map a `(hour, count)` distribution into a 24-slot array.
@@ -335,7 +392,7 @@ fn get_date_col(df: &DataFrame, name: &str) -> Result<Vec<NaiveDate>, Error> {
 
 /// Extension points for future statistical analysis.
 ///
-/// Each function takes the rows produced by [`daily_rows`] and returns a
+/// Each function takes the rows produced by [`summarize`] and returns a
 /// derived result.
 pub mod analysis {
     use super::DayRow;
@@ -523,8 +580,11 @@ pub mod analysis {
 #[cfg(test)]
 mod tests {
     use super::analysis::{WeekRow, anomalous_days, peak_hour_band, weekly_summary};
-    use super::{DayRow, daily_rows, hour_distribution};
-    use crate::git::CommitStat;
+    use super::{BATCH_ROWS, DayRow, summarize};
+    use crate::{
+        error::{Error, GitError},
+        git::CommitStat,
+    };
 
     use chrono::NaiveDate;
     use color_eyre::Result;
@@ -543,8 +603,49 @@ mod tests {
         Ok(date.parse()?)
     }
 
-    mod daily_rows {
+    fn daily_rows(commits: &[CommitStat]) -> Result<Vec<DayRow>> {
+        Ok(summarize(commits.iter().copied().map(Ok))?.days)
+    }
+
+    fn hour_distribution(commits: &[CommitStat]) -> Result<Vec<(u32, u32)>> {
+        Ok(summarize(commits.iter().copied().map(Ok))?.hours)
+    }
+
+    mod summarize {
         use super::*;
+
+        #[rstest]
+        fn totals_span_batches() -> Result<()> {
+            // Two full batches and one commit, alternating between two days.
+            let count = 2 * BATCH_ROWS + 1;
+            let commits = [
+                make_stat("2024-01-15", 9, 1, 0, 1)?,
+                make_stat("2024-01-16", 14, 2, 0, 1)?,
+            ];
+            let summary = summarize(commits.iter().copied().cycle().take(count).map(Ok))?;
+            let per_day: Vec<_> = summary.days.iter().map(|r| (r.commits, r.ins)).collect();
+
+            assert_eq!(per_day, [(1_025, 1_025), (1_024, 2_048)]);
+            assert_eq!(summary.hours, [(9, 1_025), (14, 1_024)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn stops_at_the_first_error() -> Result<()> {
+            let commit = make_stat("2024-01-15", 9, 1, 0, 1)?;
+            let mut source = vec![
+                Ok(commit),
+                Err(Error::from(GitError::Timestamp(0))),
+                Ok(commit),
+            ]
+            .into_iter();
+
+            assert!(summarize(&mut source).is_err());
+            assert_eq!(source.len(), 1);
+
+            Ok(())
+        }
 
         #[rstest]
         fn one_day_fills_every_column() -> Result<()> {
@@ -631,12 +732,14 @@ mod tests {
         }
     }
 
-    mod hour_distribution {
+    mod hours {
         use super::*;
 
         #[rstest]
-        fn empty_input() {
-            assert_eq!(hour_distribution(&[]), [] as [(u32, u32); 0]);
+        fn empty_input() -> Result<()> {
+            assert_eq!(hour_distribution(&[])?, []);
+
+            Ok(())
         }
 
         #[rstest]
@@ -645,7 +748,7 @@ mod tests {
                 make_stat("2024-01-15", 10, 1, 0, 1)?,
                 make_stat("2024-01-15", 10, 1, 0, 1)?,
             ];
-            let dist = hour_distribution(&stats);
+            let dist = hour_distribution(&stats)?;
 
             assert_eq!(dist.len(), 1);
             assert_eq!(dist[0], (10, 2));
@@ -660,7 +763,7 @@ mod tests {
                 make_stat("2024-01-15", 9, 1, 0, 1)?,
                 make_stat("2024-01-15", 14, 1, 0, 1)?,
             ];
-            let dist = hour_distribution(&stats);
+            let dist = hour_distribution(&stats)?;
 
             assert_eq!(dist, [(9, 1), (14, 2)]);
 
@@ -670,7 +773,7 @@ mod tests {
         #[rstest]
         fn zero_hours_omitted() -> Result<()> {
             let stats = vec![make_stat("2024-01-15", 5, 1, 0, 1)?];
-            let dist = hour_distribution(&stats);
+            let dist = hour_distribution(&stats)?;
 
             assert_eq!(dist.len(), 1);
             assert_eq!(dist[0].0, 5);

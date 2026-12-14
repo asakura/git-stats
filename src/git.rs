@@ -1,17 +1,20 @@
 //! Git repository traversal using [`gix`].
 //!
 //! Walks the commit graph from the given revision (defaulting to `HEAD`),
-//! skipping merge commits, and collects per-commit statistics: author date and
-//! time, line insertions, line deletions, and files changed.
+//! skipping merge commits, and yields per-commit statistics one at a time:
+//! author date and time, line insertions, line deletions, and files changed.
 //!
 //! ```no_run
 //! use inceptool_git_stats::args::Args;
-//! use inceptool_git_stats::git::collect_stats;
+//! use inceptool_git_stats::git::History;
 //! use clap::Parser;
 //!
 //! let args = Args::try_parse_from(["inceptool-git-stats"]).unwrap();
-//! let stats = collect_stats(&args).unwrap();
-//! assert!(stats.iter().all(|s| s.files_changed > 0 || s.insertions == 0));
+//! let history = History::open(&args).unwrap();
+//! for commit in history.commits().unwrap() {
+//!     let commit = commit.unwrap();
+//!     assert!(commit.files_changed > 0 || commit.insertions == 0);
+//! }
 //! ```
 
 use chrono::{DateTime, FixedOffset, NaiveDate, Offset as _, Utc};
@@ -34,7 +37,7 @@ const BINARY_SNIFF_LEN: usize = 8_000;
 /// Raw per-commit statistics extracted from the repository.
 ///
 /// One value is produced for each non-merge commit that passes the date and
-/// path filters in [`collect_stats`].  The diff counts reflect only the files
+/// path filters of a [`History`].  The diff counts reflect only the files
 /// that match `args.path` (all files when `args.path` is `None`).
 ///
 /// # Examples
@@ -62,74 +65,135 @@ pub struct CommitStat {
     pub files_changed: u32,
 }
 
-/// Collect per-commit statistics from the repository described by `args`.
-///
-/// Merge commits (more than one parent) are skipped.  If `args.revision` is
-/// set the walk starts from that rev-spec, and for a range `A..B` it covers the
-/// commits reachable from `B` but not from `A`; otherwise it starts from `HEAD`.
-/// If `args.path` is set only file changes at or under that path are counted,
-/// and commits with none are left out; it is relative to the repository root.
-///
-/// # Errors
-///
-/// Returns [`Error::Git`] if the repository cannot be opened, `args.since` or
-/// `args.until` is not a date, `args.path` is
-/// absolute or contains `..`, the revision cannot be resolved, or the commit
-/// graph cannot be walked.
+/// The commits selected by the command-line arguments, read on demand.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// use inceptool_git_stats::args::Args;
-/// use inceptool_git_stats::git::collect_stats;
+/// use inceptool_git_stats::git::History;
 /// use clap::Parser;
 ///
 /// let args = Args::try_parse_from(["inceptool-git-stats", "--since", "2024-01-01"]).unwrap();
-/// let stats = collect_stats(&args).unwrap();
-/// let since: chrono::NaiveDate = "2024-01-01".parse().unwrap();
-///
-/// for s in &stats {
-///     assert!(s.authored.date_naive() >= since);
-/// }
+/// let history = History::open(&args).unwrap();
 /// ```
-pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
-    let repo = gix::discover(&args.repo).map_err(GitError::Open)?;
-    let (tip, hidden) = resolve_revision(&repo, args)?;
+#[derive(Debug)]
+pub struct History {
+    repo: gix::Repository,
+    tip: gix::ObjectId,
+    hidden: Option<gix::ObjectId>,
+    since: Option<NaiveDate>,
+    until: Option<NaiveDate>,
+    path_filter: Vec<u8>,
+}
 
-    // Resolve both bounds against the same instant.
-    let now = ZonedDateTime::now();
-    let since = args
-        .since
-        .as_deref()
-        .map(|input| parse_day("--since", input, &now))
-        .transpose()?;
-    let until = args
-        .until
-        .as_deref()
-        .map(|input| parse_day("--until", input, &now))
-        .transpose()?;
+impl History {
+    /// Open the repository described by `args` and resolve its filters.
+    ///
+    /// If `args.revision` is set the walk starts from that rev-spec, and for a
+    /// range `A..B` it covers the commits reachable from `B` but not from `A`;
+    /// otherwise it starts from `HEAD`.  If `args.path` is set only file
+    /// changes at or under that path are counted, and commits with none are
+    /// left out; it is relative to the repository root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if the repository cannot be opened, `args.since`
+    /// or `args.until` is not a date, `args.path` is absolute or contains `..`,
+    /// or the revision cannot be resolved.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use inceptool_git_stats::args::Args;
+    /// use inceptool_git_stats::git::History;
+    /// use clap::Parser;
+    ///
+    /// let args = Args::try_parse_from(["inceptool-git-stats", "v1.0.0..HEAD"]).unwrap();
+    /// let history = History::open(&args).unwrap();
+    /// ```
+    pub fn open(args: &Args) -> Result<Self, Error> {
+        let repo = gix::discover(&args.repo).map_err(GitError::Open)?;
+        let (tip, hidden) = resolve_revision(&repo, args)?;
 
-    // Convert the path filter once, outside the commit loop.
-    let path_filter = args
-        .path
-        .as_deref()
-        .map(normalise_path)
-        .transpose()?
-        .unwrap_or_default();
+        // Resolve both bounds against the same instant.
+        let now = ZonedDateTime::now();
+        let since = args
+            .since
+            .as_deref()
+            .map(|input| parse_day("--since", input, &now))
+            .transpose()?;
+        let until = args
+            .until
+            .as_deref()
+            .map(|input| parse_day("--until", input, &now))
+            .transpose()?;
 
-    let walk = repo
-        .rev_walk([tip])
-        .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
-        .with_hidden(hidden)
-        .all()
-        .map_err(GitError::Walk)?;
+        // Convert the path filter once, outside the commit loop.
+        let path_filter = args
+            .path
+            .as_deref()
+            .map(normalise_path)
+            .transpose()?
+            .unwrap_or_default();
 
-    let mut stats = Vec::new();
+        Ok(Self {
+            repo,
+            tip,
+            hidden,
+            since,
+            until,
+            path_filter,
+        })
+    }
 
-    for info in walk {
-        let info = info.map_err(GitError::WalkIter)?;
-        let commit = repo
-            .find_object(info.id)
+    /// Walk the selected commits, newest first.  Merge commits (more than one
+    /// parent) are skipped.
+    ///
+    /// Each commit is read and diffed when the iterator reaches it, so nothing
+    /// is held for the commits already yielded or still to come.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if the walk cannot be set up.  An item is an
+    /// error if its commit cannot be read or compared with its parent.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use inceptool_git_stats::args::Args;
+    /// use inceptool_git_stats::git::History;
+    /// use clap::Parser;
+    ///
+    /// let args = Args::try_parse_from(["inceptool-git-stats", "--since", "2024-01-01"]).unwrap();
+    /// let history = History::open(&args).unwrap();
+    /// let since: chrono::NaiveDate = "2024-01-01".parse().unwrap();
+    ///
+    /// for commit in history.commits().unwrap() {
+    ///     assert!(commit.unwrap().authored.date_naive() >= since);
+    /// }
+    /// ```
+    pub fn commits(&self) -> Result<impl Iterator<Item = Result<CommitStat, Error>>, Error> {
+        let walk = self
+            .repo
+            .rev_walk([self.tip])
+            .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
+            .with_hidden(self.hidden)
+            .all()
+            .map_err(GitError::Walk)?;
+
+        Ok(walk.filter_map(|info| {
+            info.map_err(|e| Error::from(GitError::WalkIter(e)))
+                .and_then(|info| self.stat(info.id))
+                .transpose()
+        }))
+    }
+
+    /// Statistics of the commit `id`, or `None` if the filters leave it out.
+    fn stat(&self, id: gix::ObjectId) -> Result<Option<CommitStat>, Error> {
+        let commit = self
+            .repo
+            .find_object(id)
             .map_err(GitError::Object)?
             .try_into_commit()
             .map_err(GitError::ObjectKind)?;
@@ -138,7 +202,7 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
         let parent_ids: Vec<gix::ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
 
         if parent_ids.len() > 1 {
-            continue; // skip merge commits
+            return Ok(None); // skip merge commits
         }
 
         let author = commit.author().map_err(GitError::Decode)?;
@@ -146,8 +210,10 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
         let authored = local_time(time)?;
         let date = authored.date_naive();
 
-        if since.is_some_and(|since| date < since) || until.is_some_and(|until| date > until) {
-            continue;
+        if self.since.is_some_and(|since| date < since)
+            || self.until.is_some_and(|until| date > until)
+        {
+            return Ok(None);
         }
 
         let new_tree = commit.tree().map_err(GitError::Tree)?;
@@ -156,7 +222,8 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
             .first()
             .copied()
             .map(|pid| -> Result<gix::Tree<'_>, Error> {
-                let tree = repo
+                let tree = self
+                    .repo
                     .find_object(pid)
                     .map_err(GitError::Object)?
                     .try_into_commit()
@@ -167,25 +234,25 @@ pub fn collect_stats(args: &Args) -> Result<Vec<CommitStat>, Error> {
             })
             .transpose()?;
 
-        let changes = repo
+        let changes = self
+            .repo
             .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
             .map_err(GitError::TreeDiff)?;
 
-        let (files_changed, insertions, deletions) = count_changes(&repo, &changes, &path_filter)?;
+        let (files_changed, insertions, deletions) =
+            count_changes(&self.repo, &changes, &self.path_filter)?;
 
-        if !path_filter.is_empty() && files_changed == 0 {
-            continue;
+        if !self.path_filter.is_empty() && files_changed == 0 {
+            return Ok(None);
         }
 
-        stats.push(CommitStat {
+        Ok(Some(CommitStat {
             authored,
             insertions,
             deletions,
             files_changed,
-        });
+        }))
     }
-
-    Ok(stats)
 }
 
 /// Resolve `args.revision` to the commit to walk from and, for a range `A..B`,
@@ -439,7 +506,7 @@ fn entry_content(
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_stats, local_time, parse_day};
+    use super::{CommitStat, History, local_time, parse_day};
 
     use crate::{
         args::Args,
@@ -455,18 +522,23 @@ mod tests {
 
     use std::{error::Error as _, fs};
 
+    /// Every commit `args` selects, newest first.
+    fn walk(args: &Args) -> Result<Vec<CommitStat>, Error> {
+        History::open(args)?.commits()?.collect()
+    }
+
     /// `(files_changed, insertions, deletions)` per commit, newest first.
     fn collect(repo: &TestRepo, extra: &[&str]) -> Result<Vec<(u32, u32, u32)>> {
         let mut args = Args::try_parse_from(std::iter::once(&"inceptool-git-stats").chain(extra))?;
         args.repo = repo.path().to_path_buf();
 
-        Ok(collect_stats(&args)?
+        Ok(walk(&args)?
             .iter()
             .map(|s| (s.files_changed, s.insertions, s.deletions))
             .collect())
     }
 
-    mod collect_stats {
+    mod history {
         use super::*;
 
         #[rstest]
@@ -477,7 +549,7 @@ mod tests {
             args.repo = repo.path().to_path_buf();
 
             assert!(matches!(
-                collect_stats(&args),
+                walk(&args),
                 Err(Error::Git(e)) if e.source().is_some()
             ));
 
@@ -604,7 +676,7 @@ mod tests {
             let mut args = Args::try_parse_from(["inceptool-git-stats"])?;
             args.repo = repo.path().to_path_buf();
 
-            let stats = collect_stats(&args)?;
+            let stats = walk(&args)?;
 
             // The offset is compared too: equal instants would not be enough.
             assert_eq!(
@@ -724,7 +796,7 @@ mod tests {
             let mut args = Args::try_parse_from(["inceptool-git-stats"])?;
             args.repo = repo.path().join("src/deep");
 
-            assert_eq!(collect_stats(&args)?.len(), 1);
+            assert_eq!(walk(&args)?.len(), 1);
 
             Ok(())
         }

@@ -7,7 +7,7 @@
 //! inceptool-git-stats --since 2024-01-01
 //! ```
 
-use inceptool_git_stats::{args::Args, error::Error, git, render::Renderer, stats};
+use inceptool_git_stats::{args::Args, error::Error, git::History, render::Renderer, stats};
 
 use clap::Parser;
 
@@ -37,14 +37,13 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 fn run() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    let commit_stats = git::collect_stats(&args)?;
-    let rows = stats::daily_rows(&commit_stats)?;
-    let dist = stats::hour_distribution(&commit_stats);
+    let history = History::open(&args)?;
+    let summary = stats::summarize(history.commits()?)?;
 
     let renderer = Renderer::new(args.flavour);
     let mut out = anstream::stdout();
 
-    renderer.render(&mut out, &rows, &dist)?;
+    renderer.render(&mut out, &summary.days, &summary.hours)?;
 
     Ok(())
 }

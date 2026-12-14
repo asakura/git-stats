@@ -73,13 +73,12 @@ impl Renderer {
     /// ```
     /// use inceptool_git_stats::render::Renderer;
     /// use inceptool_git_stats::args::Flavour;
-    /// use inceptool_git_stats::stats::{daily_rows, hour_distribution};
+    /// use inceptool_git_stats::stats::Summary;
     ///
-    /// let rows = daily_rows(&[]).unwrap();
-    /// let dist = hour_distribution(&[]);
+    /// let summary = Summary::default();
     ///
     /// let mut buf = Vec::new();
-    /// Renderer::new(Flavour::Mocha).render(&mut buf, &rows, &dist).unwrap();
+    /// Renderer::new(Flavour::Mocha).render(&mut buf, &summary.days, &summary.hours).unwrap();
     /// ```
     pub fn render<W: Write>(
         &self,
@@ -408,7 +407,7 @@ fn rgb_to_nearest_ansi(r: u8, g: u8, b: u8) -> AnsiColor {
 mod tests {
     use super::{Renderer, catppuccin_fg, in_window};
     use crate::args::Flavour;
-    use crate::stats::{daily_rows, hour_distribution};
+    use crate::stats::Summary;
 
     use anstyle::{AnsiColor, Color, RgbColor};
     use rstest::rstest;
@@ -460,12 +459,11 @@ mod tests {
 
         #[rstest]
         fn empty_frame_renders_no_data() -> Result<(), &'static str> {
-            let rows = daily_rows([].as_slice()).map_err(|_| "daily_rows")?;
-            let dist = hour_distribution([].as_slice());
+            let summary = Summary::default();
             let mut buf = Vec::new();
 
             Renderer::new(Flavour::Mocha)
-                .render(&mut buf, &rows, &dist)
+                .render(&mut buf, &summary.days, &summary.hours)
                 .map_err(|_| "render failed")?;
 
             assert!(String::from_utf8_lossy(&buf).contains("No commits found"));
