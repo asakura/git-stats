@@ -52,10 +52,19 @@ All notable changes to this project will be documented in this file.
 
 - [**breaking**] Confine Polars to the stats module
 
+- [**breaking**] Use chrono for dates and times
+
+- [**breaking**] Use anyhow in the binary and error sources in the library
+
 
 ### [DOC] Documentation
 
 - Bring README and help text up to date
+
+
+### [PWR] Performance
+
+- [**breaking**] Stream commits from gix into Polars
 
 
 ### [CHK] Testing
