@@ -31,13 +31,13 @@ fn run() -> Result<(), Error> {
     let args = Args::parse();
 
     let commit_stats = git::collect_stats(&args)?;
-    let df = stats::build_frame(&commit_stats)?;
+    let rows = stats::daily_rows(&commit_stats)?;
     let dist = stats::hour_distribution(&commit_stats);
 
     let renderer = Renderer::new(args.flavour);
     let mut out = anstream::stdout();
 
-    renderer.render(&mut out, &df, &dist)?;
+    renderer.render(&mut out, &rows, &dist)?;
 
     Ok(())
 }

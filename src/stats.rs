@@ -1,29 +1,11 @@
 //! Statistics computation via [`polars`].
 //!
-//! Takes raw per-commit data from [`crate::git`] and produces a sorted,
-//! aggregated [`polars::frame::DataFrame`] with one row per active day.
-//!
-//! Columns produced (in this order):
-//!
-//! | column      | description                                      |
-//! |-------------|--------------------------------------------------|
-//! | `date`      | Calendar date (YYYY-MM-DD)                       |
-//! | `commits`   | Non-merge commit count                           |
-//! | `ins`       | Lines inserted                                   |
-//! | `del`       | Lines deleted                                    |
-//! | `total`     | Net line delta (`ins - del`)                     |
-//! | `files`     | File-change events                               |
-//! | `avg_lc`    | Avg lines touched per commit                     |
-//! | `churn_pct` | Deletion-to-insertion ratio × 100                |
-//! | `roll7`     | Rolling 7-active-day average of `total`          |
-//! | `cum_ins`   | Cumulative insertions                            |
-//! | `cum_del`   | Cumulative deletions                             |
-//! | `cum_total` | Cumulative net delta                             |
+//! Takes raw per-commit data from [`crate::git`] and produces one [`DayRow`]
+//! per active day, sorted by date.  Polars stays inside this module.
 //!
 //! ```
-//! use inceptool_git_stats::stats::build_frame;
-//! let df = build_frame(&[]).unwrap();
-//! assert_eq!(df.height(), 0);
+//! use inceptool_git_stats::stats::daily_rows;
+//! assert!(daily_rows(&[]).unwrap().is_empty());
 //! ```
 
 // polars re-exports a web of interconnected traits (.lazy(), Series::new, …);
@@ -39,24 +21,72 @@ const ROLLING_WINDOW_DAYS: usize = 7;
 /// Peak-hour window width shared with [`crate::render`].
 pub const PEAK_WINDOW: u32 = 3;
 
-/// Column names in display order — shared by [`build_frame`] and [`empty_frame`].
-const COLUMN_ORDER: &[&str] = [
-    "date",
-    "commits",
-    "ins",
-    "del",
-    "total",
-    "files",
-    "avg_lc",
-    "churn_pct",
-    "roll7",
-    "cum_ins",
-    "cum_del",
-    "cum_total",
-]
-.as_slice();
+/// Column extractor: casts a [`DataFrame`] column to `$dtype` and collects it
+/// into a `Vec<$T>`, rejecting nulls.
+macro_rules! get_col {
+    ($df:expr, $name:expr, $dtype:ident, $accessor:ident, $T:ty) => {{
+        let name: &str = $name;
+        $df.column(name)
+            .map_err(StatsError::Polars)?
+            .cast(&polars::prelude::DataType::$dtype)
+            .map_err(StatsError::Polars)?
+            .$accessor()
+            .map_err(StatsError::Polars)?
+            .iter()
+            .map(|v| {
+                v.ok_or_else(|| Error::Stats(StatsError::MissingColumn(name.to_owned()).into()))
+            })
+            .collect::<Result<Vec<$T>, Error>>()
+    }};
+}
 
-/// Build the per-day aggregated [`DataFrame`] from raw commit statistics.
+/// Totals for one active day.
+///
+/// # Examples
+///
+/// ```
+/// use inceptool_git_stats::git::CommitStat;
+/// use inceptool_git_stats::stats::daily_rows;
+///
+/// let rows = daily_rows(&[CommitStat {
+///     date: "2024-01-15".into(),
+///     hour: 10,
+///     insertions: 120,
+///     deletions: 30,
+///     files_changed: 5,
+/// }])
+/// .unwrap();
+/// assert_eq!(rows[0].total, 90); // 120 - 30
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct DayRow {
+    /// Calendar date (YYYY-MM-DD).
+    pub date: String,
+    /// Non-merge commit count.
+    pub commits: u32,
+    /// Lines inserted.
+    pub ins: u32,
+    /// Lines deleted.
+    pub del: u32,
+    /// Net line delta (`ins - del`).
+    pub total: i64,
+    /// File-change events.
+    pub files: u32,
+    /// Average lines touched per commit.
+    pub avg_lc: f64,
+    /// Deletion-to-insertion ratio × 100.
+    pub churn_pct: f64,
+    /// Rolling 7-active-day average of `total`.
+    pub roll7: f64,
+    /// Cumulative insertions.
+    pub cum_ins: i64,
+    /// Cumulative deletions.
+    pub cum_del: i64,
+    /// Cumulative net delta.
+    pub cum_total: i64,
+}
+
+/// Aggregate raw commit statistics into one [`DayRow`] per day, oldest first.
 ///
 /// # Errors
 ///
@@ -66,7 +96,7 @@ const COLUMN_ORDER: &[&str] = [
 ///
 /// ```
 /// use inceptool_git_stats::git::CommitStat;
-/// use inceptool_git_stats::stats::build_frame;
+/// use inceptool_git_stats::stats::daily_rows;
 ///
 /// let stats = vec![CommitStat {
 ///     date: "2024-01-15".into(),
@@ -75,14 +105,53 @@ const COLUMN_ORDER: &[&str] = [
 ///     deletions: 30,
 ///     files_changed: 5,
 /// }];
-/// let df = build_frame(&stats).unwrap();
-/// assert_eq!(df.height(), 1);
+/// let rows = daily_rows(&stats).unwrap();
+/// assert_eq!(rows.len(), 1);
 /// ```
-pub fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
+pub fn daily_rows(stats: &[CommitStat]) -> Result<Vec<DayRow>, Error> {
     if stats.is_empty() {
-        return empty_frame();
+        return Ok(Vec::new());
     }
 
+    let df = build_frame(stats)?;
+
+    let dates = get_str_col(&df, "date")?;
+    let commits = get_col!(df, "commits", UInt32, u32, u32)?;
+    let ins = get_col!(df, "ins", UInt32, u32, u32)?;
+    let del = get_col!(df, "del", UInt32, u32, u32)?;
+    let total = get_col!(df, "total", Int64, i64, i64)?;
+    let files = get_col!(df, "files", UInt32, u32, u32)?;
+    let avg_lc = get_col!(df, "avg_lc", Float64, f64, f64)?;
+    let churn_pct = get_col!(df, "churn_pct", Float64, f64, f64)?;
+    let roll7 = get_col!(df, "roll7", Float64, f64, f64)?;
+    let cum_ins = get_col!(df, "cum_ins", Int64, i64, i64)?;
+    let cum_del = get_col!(df, "cum_del", Int64, i64, i64)?;
+    let cum_total = get_col!(df, "cum_total", Int64, i64, i64)?;
+
+    Ok(dates
+        .iter()
+        .enumerate()
+        .map(|(i, date)| DayRow {
+            date: (*date).to_owned(),
+            commits: commits[i],
+            ins: ins[i],
+            del: del[i],
+            total: total[i],
+            files: files[i],
+            avg_lc: avg_lc[i],
+            churn_pct: churn_pct[i],
+            roll7: roll7[i],
+            cum_ins: cum_ins[i],
+            cum_del: cum_del[i],
+            cum_total: cum_total[i],
+        })
+        .collect())
+}
+
+/// Build the per-day aggregated [`DataFrame`] from raw commit statistics.
+///
+/// `stats` must not be empty.
+fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
     // Single pass over stats to build the four input columns.
     let capacity = stats.len();
     let mut dates = Vec::with_capacity(capacity);
@@ -163,10 +232,7 @@ pub fn build_frame(stats: &[CommitStat]) -> Result<DataFrame, Error> {
         .with_column(Series::new("roll7".into(), roll7).into())
         .map_err(StatsError::Polars)?;
 
-    // .copied() turns &&str → &str, which polars select requires.
-    Ok(with_cum
-        .select(COLUMN_ORDER.iter().copied())
-        .map_err(StatsError::Polars)?)
+    Ok(with_cum)
 }
 
 /// Build per-hour commit counts as `Vec<(hour, count)>` sorted by hour.
@@ -252,40 +318,67 @@ fn rolling_mean_active_days(
         .collect())
 }
 
-/// Return an empty [`DataFrame`] with the schema expected by the renderer.
-fn empty_frame() -> Result<DataFrame, Error> {
-    df!(
-        "date"      => &[] as &[String],
-        "commits"   => &[] as &[u32],
-        "ins"       => &[] as &[u32],
-        "del"       => &[] as &[u32],
-        "total"     => &[] as &[i64],
-        "files"     => &[] as &[u32],
-        "avg_lc"    => &[] as &[f64],
-        "churn_pct" => &[] as &[f64],
-        "roll7"     => &[] as &[f64],
-        "cum_ins"   => &[] as &[i64],
-        "cum_del"   => &[] as &[i64],
-        "cum_total" => &[] as &[i64],
-    )
-    .map_err(|e| Error::Stats(StatsError::Polars(e).into()))
+/// String column extractor (returns borrowed `&str`, no cast needed).
+fn get_str_col<'a>(df: &'a DataFrame, name: &str) -> Result<Vec<&'a str>, Error> {
+    df.column(name)
+        .map_err(StatsError::Polars)?
+        .str()
+        .map_err(StatsError::Polars)?
+        .iter()
+        .map(|v| v.ok_or_else(|| Error::Stats(StatsError::MissingColumn(name.to_owned()).into())))
+        .collect()
 }
 
 /// Extension points for future statistical analysis.
 ///
-/// Each function accepts an aggregated [`DataFrame`] (as produced by
-/// [`build_frame`]) and returns a derived result.
+/// Each function takes the rows produced by [`daily_rows`] and returns a
+/// derived result.
 pub mod analysis {
+    use super::DayRow;
+
     use crate::error::{Error, StatsError};
 
     use polars::prelude::*;
 
     use std::cmp::Reverse;
 
+    /// Totals for one ISO week.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use inceptool_git_stats::stats::analysis::WeekRow;
+    ///
+    /// let week = WeekRow {
+    ///     year: 2024,
+    ///     week: 3,
+    ///     commits: 1,
+    ///     ins: 2,
+    ///     del: 0,
+    ///     total: 2,
+    /// };
+    /// assert_eq!(week.total, 2);
+    /// ```
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WeekRow {
+        /// ISO week-numbering year.
+        pub year: i32,
+        /// ISO week number (1–53).
+        pub week: u32,
+        /// Non-merge commit count.
+        pub commits: u32,
+        /// Lines inserted.
+        pub ins: u32,
+        /// Lines deleted.
+        pub del: u32,
+        /// Net line delta (`ins - del`).
+        pub total: i64,
+    }
+
     /// Identify days where `total` deviates more than `sigma_threshold`
     /// standard deviations from the mean.
     ///
-    /// Returns the anomalous rows, or an empty frame when none exist.
+    /// Returns the anomalous rows, or an empty list when none exist.
     ///
     /// # Errors
     ///
@@ -294,39 +387,32 @@ pub mod analysis {
     /// # Examples
     ///
     /// ```
-    /// use polars::prelude::DataFrame;
     /// use inceptool_git_stats::stats::analysis::anomalous_days;
     ///
-    /// let df = DataFrame::default();
-    /// assert_eq!(anomalous_days(&df, 2.0).unwrap().height(), 0);
+    /// assert!(anomalous_days(&[], 2.0).unwrap().is_empty());
     /// ```
-    pub fn anomalous_days(df: &DataFrame, sigma_threshold: f64) -> Result<DataFrame, Error> {
-        if df.height() == 0 {
-            return Ok(df.clone());
+    pub fn anomalous_days(rows: &[DayRow], sigma_threshold: f64) -> Result<Vec<DayRow>, Error> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
         }
 
-        let total = df
-            .column("total")
-            .map_err(StatsError::Polars)?
+        let totals: Vec<i64> = rows.iter().map(|r| r.total).collect();
+        let series = Series::new("total".into(), totals)
             .cast(&DataType::Float64)
             .map_err(StatsError::Polars)?;
-        let series = total.as_materialized_series();
         let mean = series.mean().unwrap_or(0.0);
         let std_dev = series.std(1).unwrap_or(0.0);
         let threshold = std_dev * sigma_threshold;
 
-        let mask: BooleanChunked = series
-            .f64()
-            .map_err(StatsError::Polars)?
+        Ok(rows
             .iter()
-            .map(|v| Some(v.is_some_and(|x| (x - mean).abs() > threshold)))
-            .collect();
-
-        df.filter(&mask)
-            .map_err(|e| Error::Stats(StatsError::Polars(e).into()))
+            .filter(|r| (r.total as f64 - mean).abs() > threshold)
+            .cloned()
+            .collect())
     }
 
-    /// Compute weekly productivity summary grouped by ISO year and week.
+    /// Compute weekly productivity summary grouped by ISO year and week,
+    /// oldest week first.
     ///
     /// # Errors
     ///
@@ -335,24 +421,31 @@ pub mod analysis {
     /// # Examples
     ///
     /// ```
-    /// use polars::prelude::DataFrame;
     /// use inceptool_git_stats::stats::analysis::weekly_summary;
     ///
-    /// assert_eq!(weekly_summary(&DataFrame::default()).unwrap().height(), 0);
+    /// assert!(weekly_summary(&[]).unwrap().is_empty());
     /// ```
-    pub fn weekly_summary(df: &DataFrame) -> Result<DataFrame, Error> {
-        if df.height() == 0 {
-            return Ok(df.clone());
+    pub fn weekly_summary(rows: &[DayRow]) -> Result<Vec<WeekRow>, Error> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
         }
+
+        let df = df!(
+            "date"    => rows.iter().map(|r| r.date.as_str()).collect::<Vec<_>>(),
+            "commits" => rows.iter().map(|r| r.commits).collect::<Vec<_>>(),
+            "ins"     => rows.iter().map(|r| r.ins).collect::<Vec<_>>(),
+            "del"     => rows.iter().map(|r| r.del).collect::<Vec<_>>(),
+            "total"   => rows.iter().map(|r| r.total).collect::<Vec<_>>(),
+        )
+        .map_err(StatsError::Polars)?;
 
         let format = StrptimeOptions {
             format: Some("%Y-%m-%d".into()),
             ..StrptimeOptions::default()
         };
-
         let date = col("date").str().to_date(format);
 
-        df.clone()
+        let weeks = df
             .lazy()
             .with_columns([
                 date.clone().dt().iso_year().alias("year"),
@@ -367,7 +460,27 @@ pub mod analysis {
             ])
             .sort(["year", "week"], SortMultipleOptions::default())
             .collect()
-            .map_err(|e| Error::Stats(StatsError::Polars(e).into()))
+            .map_err(StatsError::Polars)?;
+
+        let year = get_col!(weeks, "year", Int32, i32, i32)?;
+        let week = get_col!(weeks, "week", UInt32, u32, u32)?;
+        let commits = get_col!(weeks, "commits", UInt32, u32, u32)?;
+        let ins = get_col!(weeks, "ins", UInt32, u32, u32)?;
+        let del = get_col!(weeks, "del", UInt32, u32, u32)?;
+        let total = get_col!(weeks, "total", Int64, i64, i64)?;
+
+        Ok(year
+            .iter()
+            .enumerate()
+            .map(|(i, &year)| WeekRow {
+                year,
+                week: week[i],
+                commits: commits[i],
+                ins: ins[i],
+                del: del[i],
+                total: total[i],
+            })
+            .collect())
     }
 
     /// Identify the most productive hour band (peak 3-hour window by commit
@@ -410,13 +523,9 @@ pub mod analysis {
 #[cfg(test)]
 mod tests {
     use super::analysis::{peak_hour_band, weekly_summary};
-    use super::{build_frame, hour_distribution};
-    use crate::{
-        error::{Error, StatsError},
-        git::CommitStat,
-    };
+    use super::{daily_rows, hour_distribution};
+    use crate::{error::Error, git::CommitStat};
 
-    use polars::prelude::DataType;
     use rstest::rstest;
 
     fn make_stat(date: &str, hour: u8, ins: u32, del: u32, files: u32) -> CommitStat {
@@ -429,64 +538,27 @@ mod tests {
         }
     }
 
-    mod build_frame {
+    mod daily_rows {
         use super::*;
 
         #[rstest]
-        fn empty_input() -> Result<(), &'static str> {
-            let df = build_frame(&[]).map_err(|_| "build_frame failed on empty input")?;
+        fn single_commit() -> Result<(), Error> {
+            let rows = daily_rows(&[make_stat("2024-01-15", 10, 120, 30, 5)])?;
 
-            assert_eq!(df.height(), 0);
-
-            Ok(())
-        }
-
-        #[rstest]
-        fn empty_has_correct_columns() -> Result<(), &'static str> {
-            let df = build_frame(&[]).map_err(|_| "build_frame failed")?;
-            let names: Vec<&str> = df.get_column_names().iter().map(|s| s.as_str()).collect();
-
-            assert_eq!(
-                names,
-                [
-                    "date",
-                    "commits",
-                    "ins",
-                    "del",
-                    "total",
-                    "files",
-                    "avg_lc",
-                    "churn_pct",
-                    "roll7",
-                    "cum_ins",
-                    "cum_del",
-                    "cum_total"
-                ]
-            );
+            assert_eq!(rows.len(), 1);
 
             Ok(())
         }
 
         #[rstest]
-        fn single_commit() -> Result<(), &'static str> {
-            let df = build_frame(&[make_stat("2024-01-15", 10, 120, 30, 5)])
-                .map_err(|_| "build_frame failed")?;
-
-            assert_eq!(df.height(), 1);
-
-            Ok(())
-        }
-
-        #[rstest]
-        fn two_commits_same_day_aggregated() -> Result<(), &'static str> {
-            let stats = vec![
+        fn two_commits_same_day_aggregated() -> Result<(), Error> {
+            let rows = daily_rows(&[
                 make_stat("2024-01-15", 9, 50, 10, 2),
                 make_stat("2024-01-15", 14, 70, 20, 3),
-            ];
-            let df = build_frame(&stats).map_err(|_| "build_frame failed")?;
+            ])?;
 
             assert_eq!(
-                df.height(),
+                rows.len(),
                 1,
                 "two commits on same day must aggregate to 1 row"
             );
@@ -495,41 +567,30 @@ mod tests {
         }
 
         #[rstest]
-        fn two_different_days_sorted() -> Result<(), &'static str> {
-            let stats = vec![
+        fn two_different_days_sorted() -> Result<(), Error> {
+            let rows = daily_rows(&[
                 make_stat("2024-01-16", 9, 50, 10, 2),
                 make_stat("2024-01-15", 14, 70, 20, 3),
-            ];
-            let df = build_frame(&stats).map_err(|_| "build_frame failed")?;
-            let first = df
-                .column("date")
-                .map_err(|_| "no date col")?
-                .str()
-                .map_err(|_| "not str")?
-                .get(0)
-                .ok_or("no row 0")?;
+            ])?;
+            let dates: Vec<&str> = rows.iter().map(|r| r.date.as_str()).collect();
 
-            assert_eq!(df.height(), 2);
-            assert_eq!(first, "2024-01-15", "rows must be sorted ascending");
+            assert_eq!(dates, ["2024-01-15", "2024-01-16"]);
 
             Ok(())
         }
 
         #[rstest]
-        fn del_exceeds_ins_gives_negative_total() -> Result<(), &'static str> {
-            let df = build_frame(&[make_stat("2024-01-15", 10, 10, 50, 1)])
-                .map_err(|_| "build_frame failed")?;
-            let total = df
-                .column("total")
-                .map_err(|_| "no total")?
-                .cast(&DataType::Int64)
-                .map_err(|_| "cast")?
-                .i64()
-                .map_err(|_| "not i64")?
-                .get(0)
-                .ok_or("no row 0")?;
+        fn del_exceeds_ins_gives_negative_total() -> Result<(), Error> {
+            let rows = daily_rows(&[make_stat("2024-01-15", 10, 10, 50, 1)])?;
 
-            assert_eq!(total, -40);
+            assert_eq!(rows.iter().map(|r| r.total).collect::<Vec<_>>(), [-40]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn empty_input() -> Result<(), Error> {
+            assert_eq!(daily_rows(&[])?, []);
 
             Ok(())
         }
@@ -583,36 +644,30 @@ mod tests {
         #[rstest]
         fn days_of_one_week_are_summed() -> Result<(), Error> {
             // Monday and Sunday of one week, then the next Monday.
-            let df = build_frame(&[
+            let rows = daily_rows(&[
                 make_stat("2024-01-15", 9, 1, 0, 1),
                 make_stat("2024-01-21", 9, 2, 0, 1),
                 make_stat("2024-01-22", 9, 4, 0, 1),
             ])?;
 
-            let weeks = weekly_summary(&df)?;
-            let inserted: Vec<Option<u32>> = weeks
-                .column("ins")
-                .map_err(StatsError::Polars)?
-                .u32()
-                .map_err(StatsError::Polars)?
-                .iter()
-                .collect();
+            let weeks = weekly_summary(&rows)?;
+            let inserted: Vec<u32> = weeks.iter().map(|w| w.ins).collect();
 
-            assert_eq!(inserted, [Some(3), Some(4)]);
+            assert_eq!(inserted, [3, 4]);
 
             Ok(())
         }
 
         #[rstest]
         fn same_week_number_in_different_years_stays_apart() -> Result<(), Error> {
-            let df = build_frame(&[
+            let rows = daily_rows(&[
                 make_stat("2023-01-02", 9, 1, 0, 1),
                 make_stat("2024-01-01", 9, 2, 0, 1),
             ])?;
 
-            let weeks = weekly_summary(&df)?;
+            let weeks = weekly_summary(&rows)?;
 
-            assert_eq!(weeks.height(), 2);
+            assert_eq!(weeks.len(), 2);
 
             Ok(())
         }
