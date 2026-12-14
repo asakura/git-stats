@@ -287,7 +287,7 @@ fn is_under(location: &[u8], filter: &[u8]) -> bool {
 }
 
 /// Aggregate `(files_changed, insertions, deletions)` across all changes,
-/// filtering to those under `path_filter` (see [`is_under`]).
+/// filtering to those under `path_filter` (see [`sides_under`]).
 ///
 /// The tree diff also reports each directory that changed; only the entries
 /// inside them are counted.
@@ -305,11 +305,11 @@ fn count_changes(
             continue;
         }
 
-        if !is_under(change_location(change), path_filter) {
+        let Some((old, new)) = sides_under(change, path_filter) else {
             continue;
-        }
+        };
 
-        let (ins, del) = count_change_lines(repo, change)?;
+        let (ins, del) = count_change_lines(repo, old, new)?;
 
         files_changed += 1;
         insertions += ins;
@@ -319,51 +319,69 @@ fn count_changes(
     Ok((files_changed, insertions, deletions))
 }
 
-/// Extract the file path from any variant of
-/// [`gix::object::tree::diff::ChangeDetached`].
-fn change_location(change: &gix::object::tree::diff::ChangeDetached) -> &gix::bstr::BStr {
-    match change {
-        ChangeDetached::Addition { location, .. }
-        | ChangeDetached::Deletion { location, .. }
-        | ChangeDetached::Modification { location, .. }
-        | ChangeDetached::Rewrite { location, .. } => location.as_bstr(),
-    }
-}
+/// One side of a change: the entry's mode and object, if the file exists there.
+type Side = Option<(gix::object::tree::EntryMode, gix::ObjectId)>;
 
-/// Count `(insertions, deletions)` for a single file change via the Myers
-/// line-diff algorithm.
+/// The `(old, new)` sides of `change` that lie under `filter` (see
+/// [`is_under`]), or `None` if neither does.
 ///
-/// A change with a binary side has no lines, as in `git log --numstat`.
-/// `.gitattributes` is not consulted.
-fn count_change_lines(
-    repo: &gix::Repository,
-    change: &gix::object::tree::diff::ChangeDetached,
-) -> Result<(u32, u32), Error> {
-    let (old, new) = match change {
-        ChangeDetached::Addition { entry_mode, id, .. } => (None, Some((*entry_mode, *id))),
-        ChangeDetached::Deletion { entry_mode, id, .. } => (Some((*entry_mode, *id)), None),
+/// As with `git log -- <path>`, a file moved into the path is an addition and
+/// one moved out of it is a deletion.  A copy leaves its source in place.
+fn sides_under(change: &ChangeDetached, filter: &[u8]) -> Option<(Side, Side)> {
+    let under = |location: &gix::bstr::BString| is_under(location.as_bstr(), filter);
+
+    match change {
+        ChangeDetached::Addition {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => under(location).then_some((None, Some((*entry_mode, *id)))),
+        ChangeDetached::Deletion {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => under(location).then_some((Some((*entry_mode, *id)), None)),
         ChangeDetached::Modification {
+            location,
             previous_entry_mode,
             previous_id,
             entry_mode,
             id,
-            ..
-        } => (
+        } => under(location).then_some((
             Some((*previous_entry_mode, *previous_id)),
             Some((*entry_mode, *id)),
-        ),
+        )),
         ChangeDetached::Rewrite {
+            source_location,
             source_entry_mode,
             source_id,
+            location,
             entry_mode,
             id,
+            copy,
             ..
-        } => (
-            Some((*source_entry_mode, *source_id)),
-            Some((*entry_mode, *id)),
-        ),
-    };
+        } => {
+            let old = Some((*source_entry_mode, *source_id));
+            let new = Some((*entry_mode, *id));
 
+            match (under(source_location), under(location)) {
+                (true, true) => Some((old, new)),
+                (false, true) => Some((None, new)),
+                (true, false) if !*copy => Some((old, None)),
+                (true | false, false) => None,
+            }
+        }
+    }
+}
+
+/// Count `(insertions, deletions)` between the two sides of a file change via
+/// the Myers line-diff algorithm.
+///
+/// A change with a binary side has no lines, as in `git log --numstat`.
+/// `.gitattributes` is not consulted.
+fn count_change_lines(repo: &gix::Repository, old: Side, new: Side) -> Result<(u32, u32), Error> {
     let old_data = old
         .map(|(mode, id)| entry_content(repo, mode, id))
         .transpose()?
@@ -702,6 +720,38 @@ mod tests {
             repo.commit("2024-01-16T10:00:00+00:00")?;
 
             assert_eq!(collect(&repo, &["--path", "src"])?, [(1, 1, 0)]);
+
+            Ok(())
+        }
+
+        #[rstest]
+        #[case::moved_in("new", [(1, 3, 0)])]
+        #[case::moved_out("old", [(1, 0, 3), (1, 3, 0)])]
+        fn move_across_path_counts_one_side(
+            #[case] path: &str,
+            #[case] expected: impl AsRef<[(u32, u32, u32)]>,
+        ) -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("old/a.txt", "one\ntwo\nthree\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            fs::create_dir(repo.path().join("new"))?;
+            repo.git(&["mv", "old/a.txt", "new/a.txt"])?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &["--path", path])?, expected.as_ref());
+
+            Ok(())
+        }
+
+        #[rstest]
+        fn move_within_path_counts_no_lines() -> Result<()> {
+            let repo = TestRepo::new()?;
+            repo.write("src/a.txt", "one\ntwo\nthree\n")?;
+            repo.commit("2024-01-15T10:00:00+00:00")?;
+            repo.git(&["mv", "src/a.txt", "src/b.txt"])?;
+            repo.commit("2024-01-16T10:00:00+00:00")?;
+
+            assert_eq!(collect(&repo, &["--path", "src"])?, [(1, 0, 0), (1, 3, 0)]);
 
             Ok(())
         }
