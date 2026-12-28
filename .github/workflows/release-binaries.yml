@@ -43,7 +43,7 @@ jobs:
           ref: ${{ inputs.tag }}
           persist-credentials: false
 
-      - uses: asakura/actions/.github/actions/setup-nix@32fd43107b80ca9d29152b5d32d4bb61e8723527 # v1.0.0
+      - uses: asakura/actions/.github/actions/setup-nix@0364437e74820d36a86f237cc777af41453e9100 # v2.2.0
         with:
           github-token: ${{ github.token }}
 
